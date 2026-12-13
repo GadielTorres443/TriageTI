@@ -1,0 +1,160 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  TriageTI - Mesa de Ayuda TI Inteligente (Amazon Bedrock + Reglas Deterministas).
+  Arquitectura Serverless: API Gateway, Lambda (Python 3.12), DynamoDB, SNS, CloudWatch e IAM con permisos minimos.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Correo electronico del tecnico de guardia que recibira alertas SNS en tickets CRITICOS.
+  BedrockModelId:
+    Type: String
+    Default: us.amazon.nova-lite-v1:0
+    Description: ID del modelo o inference profile de Amazon Bedrock (ej. us.amazon.nova-lite-v1:0).
+
+Globals:
+  Function:
+    Timeout: 25
+    MemorySize: 256
+    Runtime: python3.12
+
+Resources:
+  # 1. Base de datos serverless para la cola de tickets
+  TicketsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: TriageTI-Tickets
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  # 2. Topico SNS para aviso por correo al tecnico de guardia
+  CriticalAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: TriageTI-CriticalAlerts
+      DisplayName: TriageTI Guardia
+
+  CriticalAlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref CriticalAlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # 3. API Gateway HTTP API con CORS habilitado para AWS Amplify
+  TriageHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Requested-With
+        AllowMethods:
+          - GET
+          - POST
+          - PATCH
+          - PUT
+          - OPTIONS
+
+  # 4. Funcion AWS Lambda con IAM de privilegios minimos
+  TriageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: TriageTI-Backend
+      CodeUri: ../backend/
+      Handler: lambda_function.lambda_handler
+      Environment:
+        Variables:
+          TICKETS_TABLE: !Ref TicketsTable
+          SNS_TOPIC_ARN: !Ref CriticalAlertsTopic
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          CORS_ALLOW_ORIGIN: "*"
+      Policies:
+        # Permisos minimos sobre la tabla DynamoDB especifica
+        - Statement:
+            - Sid: DynamoDBLeastPrivilege
+              Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:GetItem
+                - dynamodb:Scan
+                - dynamodb:UpdateItem
+              Resource: !GetAtt TicketsTable.Arn
+            # Permiso minimo para publicar unicamente en el topico de alertas criticas
+            - Sid: SNSLeastPrivilege
+              Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref CriticalAlertsTopic
+            # Permiso minimo de inferencia sobre modelos de Amazon Bedrock
+            - Sid: BedrockInvokeLeastPrivilege
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                - "arn:aws:bedrock:*::foundation-model/*"
+                - !Sub "arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*"
+      Events:
+        GetHealth:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /health
+            Method: GET
+        GetRules:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /rules
+            Method: GET
+        GetTickets:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets
+            Method: GET
+        GetTicketById:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/{id}
+            Method: GET
+        CreateTicket:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets
+            Method: POST
+        UpdateTicketPatch:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/{id}
+            Method: PATCH
+        UpdateTicketPut:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/{id}
+            Method: PUT
+
+Outputs:
+  ApiBaseUrl:
+    Description: URL Base de API Gateway (copiala en frontend/config.js)
+    Value: !Sub "https://${TriageHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  DynamoDBTableName:
+    Description: Tabla DynamoDB creada
+    Value: !Ref TicketsTable
+  SNSTopicArn:
+    Description: ARN del Topico SNS para alertas criticas
+    Value: !Ref CriticalAlertsTopic
