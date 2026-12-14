@@ -85,6 +85,8 @@ export interface Ticket {
     estado_correo_usuario?: string;
     notas_tecnico?: string;
     resuelto_por_usuario?: boolean;
+    /** Solo la recibe quien crea el ticket: la pide el cierre por autoservicio. */
+    clave_autoservicio?: string;
     guardrail?: GuardrailInfo;
     incidente_masivo?: MassIncident;
 }

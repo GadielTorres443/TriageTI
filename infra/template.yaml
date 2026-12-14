@@ -8,6 +8,15 @@ Parameters:
   AlertEmail:
     Type: String
     Description: Correo electronico del tecnico de guardia que recibira alertas SNS en tickets CRITICOS.
+  AdminToken:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    Description: Clave de la consola /admin (minimo 12 caracteres). Sin ella la cola de tickets queda abierta a cualquiera.
+  PortalUrl:
+    Type: String
+    Default: "https://triageti-amwk85.amplify.app"
+    Description: URL publica del portal en Amplify que aparece en los correos al usuario.
   SesFromEmail:
     Type: String
     Default: ""
@@ -128,7 +137,8 @@ Resources:
           TICKETS_TABLE: !Ref TicketsTable
           SNS_TOPIC_ARN: !Ref CriticalAlertsTopic
           SES_FROM_EMAIL: !Ref SesFromEmail
-          PORTAL_URL: "https://triageti-amwk85.amplify.app"
+          PORTAL_URL: !Ref PortalUrl
+          ADMIN_TOKEN: !Ref AdminToken
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           CORS_ALLOW_ORIGIN: "*"
           MAX_ALERTAS_SNS_DIA: "50"

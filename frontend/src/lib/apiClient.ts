@@ -16,7 +16,15 @@ apiClient.interceptors.request.use((config) => {
     config.baseURL = dynamicBase || '';
 
     const token = useAppStore.getState().adminToken;
-    if (token) {
+    // El token solo viaja a los endpoints de administración: nunca a los públicos
+    // (alta, consulta por correo/folio, autoservicio, health, reglas).
+    const url = config.url ?? '';
+    const esRutaAdmin =
+        (/^\/tickets(\/[^/]+)?$/.test(url) && !(url === '/tickets' && config.method === 'post')) ||
+        url.startsWith('/incidentes/') ||
+        url === '/admin/verify';
+    const esPublica = url.startsWith('/tickets/por-correo');
+    if (token && esRutaAdmin && !esPublica) {
         const existingParams =
             typeof config.params === 'object' && config.params !== null
                 ? (config.params as Record<string, unknown>)

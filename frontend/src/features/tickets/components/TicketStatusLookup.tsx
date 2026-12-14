@@ -214,9 +214,13 @@ export const TicketStatusLookup: React.FC = () => {
         const unsubscribe = subscribeToTicketsUpdates(() => {
             void runLookup(activeSearch, true);
         });
+        // Cada consulta recorre la tabla: 15 s y solo con la pestaña visible,
+        // para no agotar el límite de 5 peticiones/s de la API entre todos.
         const intervalId = window.setInterval(() => {
-            void runLookup(activeSearch, true);
-        }, 5000);
+            if (document.visibilityState === 'visible') {
+                void runLookup(activeSearch, true);
+            }
+        }, 15000);
         return (): void => {
             unsubscribe();
             window.clearInterval(intervalId);

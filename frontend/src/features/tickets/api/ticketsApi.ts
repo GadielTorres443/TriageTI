@@ -94,10 +94,13 @@ export const ticketsApi = {
      */
     resolveBySelfService: async (
         ticketId: string,
+        claveAutoservicio: string,
     ): Promise<{ id: string; estado: TicketStatus; resuelto_por_usuario: boolean }> => {
         const { data } = await apiClient.post<{
             ticket: { id: string; estado: TicketStatus; resuelto_por_usuario: boolean };
-        }>(`/tickets/${encodeURIComponent(ticketId)}/autoservicio`, {});
+        }>(`/tickets/${encodeURIComponent(ticketId)}/autoservicio`, {
+            clave_autoservicio: claveAutoservicio,
+        });
         return data.ticket;
     },
 

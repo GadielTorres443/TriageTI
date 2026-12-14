@@ -22,7 +22,7 @@ export function useSuspenseTicketsList(): UseSuspenseQueryResult<
         refetchOnWindowFocus: 'always',
         refetchOnReconnect: 'always',
         refetchInterval: liveRefreshEnabled ? 4000 : false,
-        refetchIntervalInBackground: true,
+        refetchIntervalInBackground: false,
     });
 }
 

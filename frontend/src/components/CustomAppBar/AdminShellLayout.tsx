@@ -98,7 +98,7 @@ const ActiveTicketsBadge: React.FC = () => {
         },
         staleTime: 2000,
         refetchInterval: liveRefreshEnabled ? 4000 : false,
-        refetchIntervalInBackground: true,
+        refetchIntervalInBackground: false,
         throwOnError: false,
     });
 
@@ -212,7 +212,7 @@ export const AdminShellLayout: React.FC = () => {
         },
         staleTime: 15 * 1000,
         refetchInterval: 20 * 1000,
-        refetchIntervalInBackground: true,
+        refetchIntervalInBackground: false,
         retry: 3,
         throwOnError: false,
     });

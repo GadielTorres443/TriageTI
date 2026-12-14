@@ -163,13 +163,14 @@ export function useUpdateTicketNotes(): UseMutationResult<
 export function useSelfServiceResolve(): UseMutationResult<
     { id: string; estado: 'abierto' | 'en curso' | 'resuelto'; resuelto_por_usuario: boolean },
     Error,
-    string
+    { ticketId: string; claveAutoservicio: string }
 > {
     const queryClient = useQueryClient();
     const { showSuccess, showError } = useMuiSnackbar();
 
     return useMutation({
-        mutationFn: (ticketId: string) => ticketsApi.resolveBySelfService(ticketId),
+        mutationFn: ({ ticketId, claveAutoservicio }) =>
+            ticketsApi.resolveBySelfService(ticketId, claveAutoservicio),
         onSuccess: (res): void => {
             void queryClient.invalidateQueries({ queryKey: ['tickets'] });
             broadcastTicketsUpdated();

@@ -89,7 +89,7 @@ Esto compila el frontend (incluyendo las rutas estáticas `/admin` y `/admin/rep
      - `BEDROCK_MODEL_ID` = `us.amazon.nova-lite-v1:0`
      - `SES_FROM_EMAIL` = *(el correo verificado en SES del Paso 3)*
      - `PORTAL_URL` = *(tu URL pública de Amplify, ej. `https://triageti-amwk85.amplify.app`)*
-     - *(Opcional)* `ADMIN_TOKEN` = *(clave secreta si quieres pedir acceso al entrar a `/admin`)*
+     - `ADMIN_TOKEN` = *(clave secreta de 12+ caracteres)* — **obligatoria en una URL pública**: sin ella cualquiera ve la cola completa (nombres, correos, descripciones) y cambia estados. Comprueba después que `GET /health` devuelve `"admin_protegido": true`.
      - *(Opcional)* `BEDROCK_GUARDRAIL_ID` y `BEDROCK_GUARDRAIL_VERSION`
    - Haz clic en **Save**.
 6. **Dar Permisos Mínimos en IAM:**
@@ -182,6 +182,12 @@ Esto compila el frontend (incluyendo las rutas estáticas `/admin` y `/admin/rep
    - **Portal de Usuario:** `https://TU-APP.amplify.app`
    - **Consola Admin:** `https://TU-APP.amplify.app/admin`
    - **Reporte Ejecutivo:** `https://TU-APP.amplify.app/admin/reporte`
+5. **Regla de reescritura (para que el detalle de un ticket no dé 404 al recargar):** en Amplify → tu app → **Hosting** → **Rewrites and redirects** → **Manage redirects** → añade:
+   - Source: `</^[^.]+$|\.(?!(css|gif|ico|jpg|js|png|txt|svg|woff|woff2|ttf|map|json|webp)$)([^.]+$)/>`
+   - Target: `/index.html`
+   - Type: `200 (Rewrite)`
+
+   Sin ella, `/admin` y `/admin/reporte` funcionan (el build crea esas dos páginas), pero `/admin/tickets/TI-XXXX` da 404 si se abre por enlace o se recarga.
 
 ---
 

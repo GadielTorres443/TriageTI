@@ -107,7 +107,7 @@ export const AdminReportView: React.FC = () => {
                 queryFn: () => ticketsApi.getTickets(),
                 staleTime: 2000,
                 refetchInterval: liveRefreshEnabled ? 4000 : false,
-                refetchIntervalInBackground: true,
+                refetchIntervalInBackground: false,
             },
             {
                 queryKey: ['rules'],

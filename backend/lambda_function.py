@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -241,8 +242,10 @@ def actualizar_ticket(
     notas_tecnico: Optional[str] = None,
     resuelto_por_usuario: Optional[bool] = None,
     dynamodb_resource: Optional[Any] = None,
+    campos_extra: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     ahora = _ahora_iso()
+    extra = dict(campos_extra or {})
 
     if ticket_id.startswith(PREFIJO_INTERNO):
         return None
@@ -257,6 +260,7 @@ def actualizar_ticket(
                         t["notas_tecnico"] = notas_tecnico
                     if resuelto_por_usuario is not None:
                         t["resuelto_por_usuario"] = resuelto_por_usuario
+                    t.update(extra)
                     t["actualizado_en"] = ahora
                     _escribir_db_local(tickets)
                     return t
@@ -279,6 +283,10 @@ def actualizar_ticket(
     if resuelto_por_usuario is not None:
         partes.append("resuelto_por_usuario = :rpu")
         valores[":rpu"] = resuelto_por_usuario
+    for i, (campo, valor) in enumerate(extra.items()):
+        nombres[f"#x{i}"] = campo
+        valores[f":x{i}"] = valor
+        partes.append(f"#x{i} = :x{i}")
 
     kwargs: Dict[str, Any] = {
         "Key": {"id": ticket_id},
@@ -316,14 +324,19 @@ def resolver_incidente_masivo(
     resueltos: List[Dict[str, Any]] = []
     nota = nota_resolucion.strip() or f"Resuelto en bloque al cerrar incidente masivo {incidente_id}."
     for t in afectados:
+        # Se AÑADE la nota de cierre: las notas que el técnico ya tenía en cada ticket se conservan.
+        previa = str(t.get("notas_tecnico") or "").strip()
+        nota_final = f"{previa}\n\n{nota}" if previa and nota not in previa else (previa or nota)
         actualizado = actualizar_ticket(
             t["id"],
             nuevo_estado="resuelto",
-            notas_tecnico=nota,
+            notas_tecnico=nota_final[:4000],
             dynamodb_resource=dynamodb_resource,
         )
         if actualizado:
             resueltos.append(actualizado)
+            if actualizado.get("correo_solicitante"):
+                enviar_correo_usuario_ses(actualizado, evento="actualizado")
     return resueltos
 
 
@@ -794,6 +807,8 @@ def procesar_nuevo_ticket(
 
     ahora = _ahora_iso()
     ticket_id = f"TI-{uuid.uuid4().hex[:8].upper()}"
+    # Clave que solo recibe quien crea el ticket: sin ella nadie puede cerrarlo por autoservicio.
+    clave_autoservicio = secrets.token_urlsafe(18)
 
     ticket: Dict[str, Any] = {
         "id": ticket_id,
@@ -801,6 +816,7 @@ def procesar_nuevo_ticket(
         "actualizado_en": ahora,
         "solicitante": solicitante,
         "correo_solicitante": correo_solicitante,
+        "clave_autoservicio": clave_autoservicio,
         "descripcion": texto_seguro,
         "titulo_resumen": resultado_ia["titulo_resumen"],
         "categoria": categoria_final,
@@ -864,16 +880,28 @@ def procesar_nuevo_ticket(
         ticket["alerta_sns_enviada"] = enviada
         ticket["estado_alerta_sns"] = detalle_sns
 
-    # 3b. Enviar correo de confirmación con folio e info al usuario (Amazon SES)
+    # 4. Guardar en cola (Amazon DynamoDB)
+    guardar_ticket(ticket, dynamodb_resource=dynamodb_resource)
+
+    # 4b. Correo de confirmación al usuario (Amazon SES), DESPUÉS de guardar:
+    # así nunca llega un folio que no existe si el guardado falla.
     if correo_solicitante:
         enviado_usr, detalle_ses = enviar_correo_usuario_ses(
             ticket, evento="creado", ses_client=ses_client
         )
         ticket["correo_usuario_enviado"] = enviado_usr
         ticket["estado_correo_usuario"] = detalle_ses
-
-    # 4. Guardar en cola (Amazon DynamoDB)
-    guardar_ticket(ticket, dynamodb_resource=dynamodb_resource)
+        try:
+            actualizar_ticket(
+                ticket_id,
+                dynamodb_resource=dynamodb_resource,
+                campos_extra={
+                    "correo_usuario_enviado": enviado_usr,
+                    "estado_correo_usuario": detalle_ses,
+                },
+            )
+        except Exception as exc:  # el ticket ya está guardado; solo falla la marca del correo
+            logger.warning("No se pudo guardar el estado del correo de %s: %s", ticket_id, exc)
     if incidente:
         por_id = {t.get("id"): t for t in existentes}
         for otro_id in incidente["tickets"]:
@@ -959,6 +987,11 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
 
         if metodo == "POST" and ruta == "/admin/verify":
             payload_verify = _leer_cuerpo_objeto(event)
+            if not _admin_protegido():
+                return _respuesta_http(
+                    409,
+                    {"error": "La consola admin no tiene clave: configura ADMIN_TOKEN en la Lambda."},
+                )
             if not _es_admin_autorizado(event, payload_verify):
                 return _respuesta_no_autorizado()
             return _respuesta_http(200, {"ok": True})
@@ -1034,9 +1067,32 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
         coincidencia_auto = re.match(r"^/tickets/([A-Za-z0-9_-]+)/autoservicio$", ruta)
         if metodo == "POST" and coincidencia_auto:
             ticket_id = coincidencia_auto.group(1)
+            payload_auto = _leer_cuerpo_objeto(event)
+            if payload_auto is None:
+                return _respuesta_cuerpo_invalido()
+            clave_recibida = payload_auto.get("clave_autoservicio")
             encontrado = obtener_ticket_por_id(ticket_id)
-            if not encontrado:
+            clave_guardada = str((encontrado or {}).get("clave_autoservicio") or "")
+            # Mismo 404 si no existe o si la clave no cuadra: no se revela qué folios existen.
+            if (
+                not encontrado
+                or not clave_guardada
+                or not isinstance(clave_recibida, str)
+                or not hmac.compare_digest(clave_recibida, clave_guardada)
+            ):
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
+            if encontrado.get("estado") == "resuelto":
+                return _respuesta_http(409, {"error": "La solicitud ya estaba cerrada."})
+            if encontrado.get("prioridad") == "critica" or isinstance(
+                encontrado.get("incidente_masivo"), dict
+            ):
+                return _respuesta_http(
+                    409,
+                    {
+                        "error": "Las solicitudes críticas o de un incidente masivo las cierra "
+                        "Soporte TI tras revisarlas."
+                    },
+                )
             nota_actual = str(encontrado.get("notas_tecnico") or "").strip()
             nota_auto = (
                 nota_actual
@@ -1160,6 +1216,8 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                     )
                 notas_tecnico = notas_limpias
 
+            previo = obtener_ticket_por_id(ticket_id)
+            estado_previo = (previo or {}).get("estado")
             actualizado = actualizar_ticket(
                 ticket_id,
                 nuevo_estado=nuevo_estado,
@@ -1168,7 +1226,11 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             if not actualizado:
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
 
-            if nuevo_estado is not None and actualizado.get("correo_solicitante"):
+            if (
+                nuevo_estado is not None
+                and nuevo_estado != estado_previo
+                and actualizado.get("correo_solicitante")
+            ):
                 enviar_correo_usuario_ses(actualizado, evento="actualizado")
 
             logger.info(

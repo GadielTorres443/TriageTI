@@ -80,8 +80,8 @@ flowchart LR
 | `POST` | `/tickets` | Público | Crea y analiza un ticket (recibe `solicitante`, `correo_solicitante`, `descripcion`), aplica Guardrails + Bedrock + Reglas, dispara SNS/SES y guarda en DynamoDB. |
 | `GET` | `/tickets/por-correo?correo=...` | Público | Devuelve la lista de tickets asociados a ese correo con solo campos públicos seguros (folio, estado, prioridad, pasos de usuario). |
 | `GET` | `/tickets/{id}/estado` | Público | Consulta pública acotada por folio sin exponer notas internas ni comandos técnicos. |
-| `POST` | `/tickets/{id}/autoservicio` | Público | Permite al usuario cerrar su propio ticket en 1 clic si los pasos de autoservicio funcionaron. |
-| `POST` | `/admin/verify` | Admin | Valida el `ADMIN_TOKEN` cuando la protección de consola administrativa está habilitada. |
+| `POST` | `/tickets/{id}/autoservicio` | Creador del ticket | Cierra el ticket si los pasos funcionaron. Exige la `clave_autoservicio` que solo recibe quien lo creó (respuesta del alta). No vale para tickets críticos ni de un incidente masivo. |
+| `POST` | `/admin/verify` | Admin | Valida el `ADMIN_TOKEN`. Si la Lambda no tiene `ADMIN_TOKEN`, responde 409 (no da por buena ninguna clave). |
 | `GET` | `/tickets` | Admin | Lista la cola priorizada (`?estado=...&limite=...`) y el resumen de métricas en vivo. |
 | `GET` | `/tickets/{id}` | Admin | Detalle completo de un ticket (comandos técnicos, explicación de regla, notas, guardrail). |
 | `PATCH` / `PUT` | `/tickets/{id}` | Admin | Actualiza `estado` (`abierto`, `en curso`, `resuelto`) y/o `notas_tecnico`; si cambia el estado y el ticket tiene correo, notifica vía **Amazon SES**. |

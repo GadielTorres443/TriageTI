@@ -97,12 +97,24 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
     }, [showInfo, ticket.id]);
 
     const handleSelfServiceClose = useCallback((): void => {
-        selfServiceMutation.mutate(ticket.id, {
-            onSuccess: (): void => {
-                setSelfResolved(true);
+        if (!ticket.clave_autoservicio) {
+            return;
+        }
+        selfServiceMutation.mutate(
+            { ticketId: ticket.id, claveAutoservicio: ticket.clave_autoservicio },
+            {
+                onSuccess: (): void => {
+                    setSelfResolved(true);
+                },
             },
-        });
-    }, [selfServiceMutation, ticket.id]);
+        );
+    }, [selfServiceMutation, ticket.id, ticket.clave_autoservicio]);
+
+    // Los críticos y los de un incidente masivo los cierra Soporte TI, no el usuario.
+    const canSelfResolve =
+        Boolean(ticket.clave_autoservicio) &&
+        ticket.prioridad !== 'critica' &&
+        !ticket.incidente_masivo;
 
     const prioColors = PRIORITY_PALETTE[ticket.prioridad] ?? PRIORITY_PALETTE.baja;
 
@@ -305,7 +317,7 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
                 </Box>
 
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                    {!selfResolved && (
+                    {!selfResolved && canSelfResolve && (
                         <Button
                             variant='outlined'
                             color='success'

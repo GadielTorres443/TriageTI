@@ -192,10 +192,16 @@ class TestSeguridadYFuncionesNuevas(unittest.TestCase):
                 ),
             }
         )
-        ticket_id = json.loads(r_create["body"])["ticket"]["id"]
+        creado = json.loads(r_create["body"])["ticket"]
+        ticket_id = creado["id"]
+        self.assertTrue(creado["clave_autoservicio"])
 
         r_auto = self.lf.lambda_handler(
-            {"httpMethod": "POST", "path": f"/tickets/{ticket_id}/autoservicio"}
+            {
+                "httpMethod": "POST",
+                "path": f"/tickets/{ticket_id}/autoservicio",
+                "body": json.dumps({"clave_autoservicio": creado["clave_autoservicio"]}),
+            }
         )
         self.assertEqual(r_auto["statusCode"], 200)
         cuerpo = json.loads(r_auto["body"])["ticket"]
