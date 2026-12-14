@@ -6,6 +6,7 @@ import type {
     CreateTicketPayload,
     PublicTicketStatus,
     PublicTicketStatusResponse,
+    PublicTicketsByEmailResponse,
     SingleTicketResponse,
     Ticket,
     TicketsListResponse,
@@ -39,6 +40,17 @@ export const ticketsApi = {
             `/tickets/${encodeURIComponent(ticketId)}/estado`,
         );
         return data.ticket;
+    },
+
+    /**
+     * Consulta pública de todos los tickets asociados al correo de un usuario
+     */
+    getPublicTicketsByEmail: async (correo: string): Promise<PublicTicketStatus[]> => {
+        const { data } = await apiClient.get<PublicTicketsByEmailResponse>(
+            '/tickets/por-correo',
+            { params: { correo: correo.trim().toLowerCase() } },
+        );
+        return data.tickets;
     },
 
     /**

@@ -3,6 +3,7 @@ export type {
     GuardrailRuleDefinition,
     PublicTicketStatus,
     PublicTicketStatusResponse,
+    PublicTicketsByEmailResponse,
     SingleTicketResponse,
     SuggestedCommand,
     Ticket,

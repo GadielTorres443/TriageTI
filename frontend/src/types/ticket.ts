@@ -61,6 +61,7 @@ export interface Ticket {
     creado_en: string;
     actualizado_en: string;
     solicitante: string;
+    correo_solicitante?: string;
     descripcion: string;
     titulo_resumen: string;
     categoria: TicketCategory;
@@ -80,6 +81,8 @@ export interface Ticket {
     modelo_ia: string;
     alerta_sns_enviada: boolean;
     estado_alerta_sns?: string;
+    correo_usuario_enviado?: boolean;
+    estado_correo_usuario?: string;
     notas_tecnico?: string;
     resuelto_por_usuario?: boolean;
     guardrail?: GuardrailInfo;
@@ -110,6 +113,11 @@ export interface PublicTicketStatusResponse {
     ticket: PublicTicketStatus;
 }
 
+export interface PublicTicketsByEmailResponse {
+    correo: string;
+    tickets: PublicTicketStatus[];
+}
+
 export interface TicketsQueueSummary {
     total: number;
     criticos_activos: number;
@@ -129,6 +137,7 @@ export interface SingleTicketResponse {
 
 export interface CreateTicketPayload {
     solicitante?: string;
+    correo_solicitante?: string;
     descripcion: string;
 }
 

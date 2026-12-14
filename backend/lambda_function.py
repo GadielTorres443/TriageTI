@@ -12,6 +12,7 @@ Compatible tanto con Amazon API Gateway REST API (v1) como HTTP API (v2).
 """
 
 import binascii
+import html
 import hmac
 import json
 import logging
@@ -39,6 +40,9 @@ ESTADOS_VALIDOS = {"abierto", "en curso", "resuelto"}
 AWS_REGION = os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1")).strip()
 TICKETS_TABLE = os.environ.get("TICKETS_TABLE", "TriageTI-Tickets").strip()
 SNS_TOPIC_ARN = os.environ.get("SNS_TOPIC_ARN", "").strip()
+SES_FROM_EMAIL = os.environ.get("SES_FROM_EMAIL", "").strip()
+PORTAL_URL = os.environ.get("PORTAL_URL", "https://triageti-amwk85.amplify.app").strip()
+_REGEX_CORREO = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
 LOCAL_DB_PATH = Path(
     os.environ.get(
         "LOCAL_DB_PATH",
@@ -544,6 +548,146 @@ def enviar_alerta_critica_sns(
 
 
 # ---------------------------------------------------------------------------
+# Correo de confirmación y seguimiento al usuario (Amazon SES)
+# ---------------------------------------------------------------------------
+def _normalizar_correo(valor: Any) -> str:
+    if not isinstance(valor, str):
+        return ""
+    return re.sub(r"[\x00-\x1f\x7f\s]+", "", valor).lower()[:120]
+
+
+def _es_correo_valido(correo: str) -> bool:
+    return bool(correo) and len(correo) <= 120 and bool(_REGEX_CORREO.match(correo))
+
+
+def _serializar_ticket_publico(encontrado: Dict[str, Any]) -> Dict[str, Any]:
+    """Devuelve únicamente campos seguros para el usuario final (sin datos internos de TI)."""
+    inc = encontrado.get("incidente_masivo")
+    inc_publico = (
+        {
+            "id": inc.get("id"),
+            "usuarios": inc.get("usuarios"),
+            "tickets_count": len(inc.get("tickets") or []),
+        }
+        if isinstance(inc, dict)
+        else None
+    )
+    return {
+        "id": encontrado.get("id"),
+        "titulo_resumen": encontrado.get("titulo_resumen"),
+        "categoria": encontrado.get("categoria"),
+        "prioridad": encontrado.get("prioridad"),
+        "estado": encontrado.get("estado"),
+        "tiempo_estimado": encontrado.get("tiempo_estimado"),
+        "creado_en": encontrado.get("creado_en"),
+        "actualizado_en": encontrado.get("actualizado_en"),
+        "explicacion_prioridad": encontrado.get("explicacion_prioridad"),
+        "mensaje_usuario": encontrado.get("mensaje_usuario"),
+        "pasos_usuario": encontrado.get("pasos_usuario") or [],
+        "resuelto_por_usuario": bool(encontrado.get("resuelto_por_usuario")),
+        "incidente_masivo": inc_publico,
+    }
+
+
+def enviar_correo_usuario_ses(
+    ticket: Dict[str, Any],
+    evento: str = "creado",
+    ses_client: Optional[Any] = None,
+) -> Tuple[bool, str]:
+    """
+    Envía al usuario un correo vía Amazon SES con su folio, estado y pasos de autoservicio.
+    Nunca interrumpe el alta ni la actualización si SES no está configurado o falla.
+    """
+    destino = _normalizar_correo(ticket.get("correo_solicitante"))
+    if not _es_correo_valido(destino):
+        return (False, "sin-correo")
+
+    remitente = os.environ.get("SES_FROM_EMAIL", SES_FROM_EMAIL).strip()
+    if not remitente or (_usar_almacenamiento_local() and ses_client is None):
+        motivo = "simulado-local" if _usar_almacenamiento_local() else "ses-no-configurado"
+        logger.info("Correo SES a usuario omitido (%s) para ticket %s", motivo, ticket["id"])
+        return (False, motivo)
+
+    portal = os.environ.get("PORTAL_URL", PORTAL_URL).strip() or "https://triageti-amwk85.amplify.app"
+    estado_txt = str(ticket.get("estado", "abierto")).upper()
+    prioridad_txt = str(ticket.get("prioridad", "media")).upper()
+    categoria_txt = str(ticket.get("categoria", "equipos")).upper()
+    folio = str(ticket.get("id", ""))
+    resumen = re.sub(r"[\r\n\t]+", " ", str(ticket.get("titulo_resumen", ""))).strip()
+
+    if evento == "actualizado":
+        asunto = f"[TriageTI] Actualización de tu ticket {folio}: {estado_txt}"[:100]
+        intro = f"El estado de tu solicitud de soporte TI cambió a {estado_txt}."
+    else:
+        asunto = f"[TriageTI] Recibimos tu solicitud — Folio {folio}"[:100]
+        intro = "Hemos registrado tu solicitud en Soporte TI y ya está asignada en nuestra cola."
+
+    pasos = ticket.get("pasos_usuario") or []
+    pasos_texto = "\n".join(f"  {i + 1}. {p}" for i, p in enumerate(pasos))
+    pasos_html = "".join(f"<li style='margin-bottom:6px'>{html.escape(str(p))}</li>" for p in pasos)
+
+    cuerpo_texto = (
+        f"Hola {ticket.get('solicitante', 'Usuario')},\n\n"
+        f"{intro}\n\n"
+        f"Folio:           {folio}\n"
+        f"Asunto:          {resumen}\n"
+        f"Estado actual:   {estado_txt}\n"
+        f"Categoría:       {categoria_txt}\n"
+        f"Prioridad:       {prioridad_txt}\n"
+        f"Tiempo estimado: {ticket.get('tiempo_estimado', 'Por confirmar')}\n\n"
+        f"Pasos que puedes probar mientras te atendemos:\n{pasos_texto}\n\n"
+        f"Puedes consultar el avance en cualquier momento ingresando tu correo en:\n{portal}\n"
+    )
+
+    cuerpo_html = (
+        "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a'>"
+        "<div style='background:#4f46e5;color:#fff;padding:18px 24px;border-radius:10px 10px 0 0'>"
+        f"<h2 style='margin:0;font-size:18px'>TriageTI — Folio {html.escape(folio)}</h2>"
+        "</div>"
+        "<div style='border:1px solid #e2e8f0;border-top:none;padding:22px 24px;border-radius:0 0 10px 10px'>"
+        f"<p style='margin-top:0'>Hola <strong>{html.escape(str(ticket.get('solicitante', 'Usuario')))}</strong>,</p>"
+        f"<p>{html.escape(intro)}</p>"
+        "<table style='width:100%;border-collapse:collapse;margin:16px 0;font-size:14px'>"
+        f"<tr><td style='padding:6px 0;color:#475569'>Folio</td><td style='padding:6px 0;font-weight:700'>{html.escape(folio)}</td></tr>"
+        f"<tr><td style='padding:6px 0;color:#475569'>Resumen</td><td style='padding:6px 0'>{html.escape(resumen)}</td></tr>"
+        f"<tr><td style='padding:6px 0;color:#475569'>Estado</td><td style='padding:6px 0;font-weight:700;color:#4f46e5'>{html.escape(estado_txt)}</td></tr>"
+        f"<tr><td style='padding:6px 0;color:#475569'>Categoría / Prioridad</td><td style='padding:6px 0'>{html.escape(categoria_txt)} · {html.escape(prioridad_txt)}</td></tr>"
+        f"<tr><td style='padding:6px 0;color:#475569'>Tiempo estimado</td><td style='padding:6px 0'>{html.escape(str(ticket.get('tiempo_estimado', '')))}</td></tr>"
+        "</table>"
+        + (
+            f"<h3 style='font-size:14px;margin:16px 0 8px'>Pasos que puedes probar ahora:</h3><ol style='padding-left:20px;font-size:14px'>{pasos_html}</ol>"
+            if pasos_html
+            else ""
+        )
+        + f"<p style='margin-top:20px;font-size:13px;color:#475569'>Consulta el estatus con tu correo en <a href='{html.escape(portal)}'>{html.escape(portal)}</a>.</p>"
+        "</div></div>"
+    )
+
+    try:
+        if ses_client is None:
+            import boto3
+
+            ses_client = boto3.client("ses", region_name=AWS_REGION)
+
+        ses_client.send_email(
+            Source=remitente,
+            Destination={"ToAddresses": [destino]},
+            Message={
+                "Subject": {"Data": asunto, "Charset": "UTF-8"},
+                "Body": {
+                    "Text": {"Data": cuerpo_texto, "Charset": "UTF-8"},
+                    "Html": {"Data": cuerpo_html, "Charset": "UTF-8"},
+                },
+            },
+        )
+        logger.info("Correo SES (%s) enviado a usuario para ticket %s", evento, folio)
+        return (True, "enviado")
+    except Exception as exc:
+        logger.warning("No se pudo enviar correo SES para ticket %s: %s", folio, str(exc))
+        return (False, f"error: {str(exc)}")
+
+
+# ---------------------------------------------------------------------------
 # Lógica de negocio de los endpoints
 # ---------------------------------------------------------------------------
 def aplicar_regla_inyeccion(resultado_reglas: Dict[str, Any], prioridad_ia: str) -> Dict[str, Any]:
@@ -577,6 +721,7 @@ def procesar_nuevo_ticket(
     bedrock_client: Optional[Any] = None,
     dynamodb_resource: Optional[Any] = None,
     sns_client: Optional[Any] = None,
+    ses_client: Optional[Any] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     descripcion_raw = payload.get("descripcion")
     if descripcion_raw is not None and not isinstance(descripcion_raw, str):
@@ -588,6 +733,13 @@ def procesar_nuevo_ticket(
     solicitante = re.sub(r"[\x00-\x1f\x7f]+", " ", solicitante_raw).strip()[:80]
     if not solicitante:
         solicitante = "Usuario Corporativo"
+
+    correo_raw = payload.get("correo_solicitante")
+    if correo_raw is not None and not isinstance(correo_raw, str):
+        return (400, {"error": "El campo 'correo_solicitante' debe ser texto."})
+    correo_solicitante = _normalizar_correo(correo_raw)
+    if correo_solicitante and not _es_correo_valido(correo_solicitante):
+        return (400, {"error": "Ingresa un correo electrónico válido."})
 
     if len(descripcion) < 8:
         return (
@@ -648,6 +800,7 @@ def procesar_nuevo_ticket(
         "creado_en": ahora,
         "actualizado_en": ahora,
         "solicitante": solicitante,
+        "correo_solicitante": correo_solicitante,
         "descripcion": texto_seguro,
         "titulo_resumen": resultado_ia["titulo_resumen"],
         "categoria": categoria_final,
@@ -667,6 +820,8 @@ def procesar_nuevo_ticket(
         "modelo_ia": resultado_ia["modelo_ia"],
         "alerta_sns_enviada": False,
         "estado_alerta_sns": "no-aplica",
+        "correo_usuario_enviado": False,
+        "estado_correo_usuario": "sin-correo",
         "guardrail": {
             "fuente": proteccion["fuente"],
             "datos_ocultos": proteccion["datos_ocultos"],
@@ -708,6 +863,14 @@ def procesar_nuevo_ticket(
         )
         ticket["alerta_sns_enviada"] = enviada
         ticket["estado_alerta_sns"] = detalle_sns
+
+    # 3b. Enviar correo de confirmación con folio e info al usuario (Amazon SES)
+    if correo_solicitante:
+        enviado_usr, detalle_ses = enviar_correo_usuario_ses(
+            ticket, evento="creado", ses_client=ses_client
+        )
+        ticket["correo_usuario_enviado"] = enviado_usr
+        ticket["estado_correo_usuario"] = detalle_ses
 
     # 4. Guardar en cola (Amazon DynamoDB)
     guardar_ticket(ticket, dynamodb_resource=dynamodb_resource)
@@ -837,6 +1000,27 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             codigo, respuesta = procesar_nuevo_ticket(payload)
             return _respuesta_http(codigo, respuesta)
 
+        # GET /tickets/por-correo?correo=usuario@empresa.com — Consulta pública por correo
+        if metodo == "GET" and ruta == "/tickets/por-correo":
+            params = event.get("queryStringParameters") or {}
+            correo_buscado = _normalizar_correo(params.get("correo"))
+            if not _es_correo_valido(correo_buscado):
+                return _respuesta_http(
+                    400,
+                    {"error": "Ingresa un correo electrónico válido para consultar tus solicitudes."},
+                )
+            todos = listar_tickets()
+            propios = [
+                _serializar_ticket_publico(t)
+                for t in todos
+                if _normalizar_correo(t.get("correo_solicitante")) == correo_buscado
+            ]
+            propios.sort(key=lambda item: str(item.get("creado_en") or ""), reverse=True)
+            return _respuesta_http(
+                200,
+                {"correo": correo_buscado, "tickets": propios[:50]},
+            )
+
         # GET /tickets/{id}/estado — Consulta pública acotada para seguimiento del usuario
         coincidencia_estado = re.match(r"^/tickets/([A-Za-z0-9_-]+)/estado$", ruta)
         if metodo == "GET" and coincidencia_estado:
@@ -844,36 +1028,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             encontrado = obtener_ticket_por_id(ticket_id)
             if not encontrado:
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
-            inc = encontrado.get("incidente_masivo")
-            inc_publico = (
-                {
-                    "id": inc.get("id"),
-                    "usuarios": inc.get("usuarios"),
-                    "tickets_count": len(inc.get("tickets") or []),
-                }
-                if isinstance(inc, dict)
-                else None
-            )
-            return _respuesta_http(
-                200,
-                {
-                    "ticket": {
-                        "id": encontrado.get("id"),
-                        "titulo_resumen": encontrado.get("titulo_resumen"),
-                        "categoria": encontrado.get("categoria"),
-                        "prioridad": encontrado.get("prioridad"),
-                        "estado": encontrado.get("estado"),
-                        "tiempo_estimado": encontrado.get("tiempo_estimado"),
-                        "creado_en": encontrado.get("creado_en"),
-                        "actualizado_en": encontrado.get("actualizado_en"),
-                        "explicacion_prioridad": encontrado.get("explicacion_prioridad"),
-                        "mensaje_usuario": encontrado.get("mensaje_usuario"),
-                        "pasos_usuario": encontrado.get("pasos_usuario") or [],
-                        "resuelto_por_usuario": bool(encontrado.get("resuelto_por_usuario")),
-                        "incidente_masivo": inc_publico,
-                    }
-                },
-            )
+            return _respuesta_http(200, {"ticket": _serializar_ticket_publico(encontrado)})
 
         # POST /tickets/{id}/autoservicio — Permite al usuario cerrar su ticket si los pasos le funcionaron
         coincidencia_auto = re.match(r"^/tickets/([A-Za-z0-9_-]+)/autoservicio$", ruta)
@@ -1012,6 +1167,9 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             )
             if not actualizado:
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
+
+            if nuevo_estado is not None and actualizado.get("correo_solicitante"):
+                enviar_correo_usuario_ses(actualizado, evento="actualizado")
 
             logger.info(
                 json.dumps(

@@ -8,6 +8,10 @@ Parameters:
   AlertEmail:
     Type: String
     Description: Correo electronico del tecnico de guardia que recibira alertas SNS en tickets CRITICOS.
+  SesFromEmail:
+    Type: String
+    Default: ""
+    Description: Correo verificado en Amazon SES para enviar folio y actualizaciones al usuario final.
   BedrockModelId:
     Type: String
     Default: us.amazon.nova-lite-v1:0
@@ -123,6 +127,8 @@ Resources:
         Variables:
           TICKETS_TABLE: !Ref TicketsTable
           SNS_TOPIC_ARN: !Ref CriticalAlertsTopic
+          SES_FROM_EMAIL: !Ref SesFromEmail
+          PORTAL_URL: "https://triageti-amwk85.amplify.app"
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           CORS_ALLOW_ORIGIN: "*"
           MAX_ALERTAS_SNS_DIA: "50"
@@ -147,6 +153,12 @@ Resources:
               Action:
                 - sns:Publish
               Resource: !Ref CriticalAlertsTopic
+            # Permiso minimo para enviar confirmacion y estado al usuario via Amazon SES
+            - Sid: SESLeastPrivilege
+              Effect: Allow
+              Action:
+                - ses:SendEmail
+              Resource: "*"
             # Permiso minimo de inferencia sobre modelos de Amazon Bedrock
             - Sid: BedrockInvokeLeastPrivilege
               Effect: Allow
@@ -179,6 +191,12 @@ Resources:
           Properties:
             ApiId: !Ref TriageHttpApi
             Path: /tickets
+            Method: GET
+        GetTicketsByEmail:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/por-correo
             Method: GET
         GetTicketById:
           Type: HttpApi

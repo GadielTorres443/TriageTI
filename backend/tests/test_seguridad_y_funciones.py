@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -272,6 +273,76 @@ class TestSeguridadYFuncionesNuevas(unittest.TestCase):
             }
         )
         self.assertEqual(r_list["statusCode"], 200)
+
+    def test_correo_usuario_ses_y_consulta_por_correo(self) -> None:
+        # 1. Correo inválido -> 400
+        r_bad = self.lf.lambda_handler(
+            {
+                "httpMethod": "POST",
+                "path": "/tickets",
+                "body": json.dumps(
+                    {
+                        "solicitante": "Laura",
+                        "correo_solicitante": "no-es-un-correo",
+                        "descripcion": "No puedo entrar al correo corporativo",
+                    }
+                ),
+            }
+        )
+        self.assertEqual(r_bad["statusCode"], 400)
+
+        # 2. Crear ticket con correo válido + mock de Amazon SES
+        os.environ["SES_FROM_EMAIL"] = "soporte@empresa.com"
+        try:
+            mock_ses = MagicMock()
+            codigo, resp = self.lf.procesar_nuevo_ticket(
+                {
+                    "solicitante": "Laura Méndez",
+                    "correo_solicitante": "Laura.Mendez@Empresa.com",
+                    "descripcion": "Mi cuenta aparece bloqueada al iniciar sesión en Windows",
+                },
+                ses_client=mock_ses,
+            )
+            self.assertEqual(codigo, 201)
+            ticket_laura = resp["ticket"]
+            self.assertEqual(ticket_laura["correo_solicitante"], "laura.mendez@empresa.com")
+            self.assertTrue(ticket_laura["correo_usuario_enviado"])
+            mock_ses.send_email.assert_called_once()
+            llamada = mock_ses.send_email.call_args.kwargs
+            self.assertEqual(llamada["Destination"]["ToAddresses"], ["laura.mendez@empresa.com"])
+            self.assertIn(ticket_laura["id"], llamada["Message"]["Subject"]["Data"])
+        finally:
+            os.environ.pop("SES_FROM_EMAIL", None)
+
+        # 3. Crear otro ticket de otro usuario para asegurar aislamiento
+        self.lf.lambda_handler(
+            {
+                "httpMethod": "POST",
+                "path": "/tickets",
+                "body": json.dumps(
+                    {
+                        "solicitante": "Otro Usuario",
+                        "correo_solicitante": "otro@empresa.com",
+                        "descripcion": "La impresora del piso 1 no imprime desde hoy",
+                    }
+                ),
+            }
+        )
+
+        # 4. Consultar GET /tickets/por-correo sin token admin
+        r_consulta = self.lf.lambda_handler(
+            {
+                "httpMethod": "GET",
+                "path": "/tickets/por-correo",
+                "queryStringParameters": {"correo": "LAURA.MENDEZ@empresa.com"},
+            }
+        )
+        self.assertEqual(r_consulta["statusCode"], 200)
+        cuerpo = json.loads(r_consulta["body"])
+        self.assertEqual(len(cuerpo["tickets"]), 1)
+        self.assertEqual(cuerpo["tickets"][0]["id"], ticket_laura["id"])
+        self.assertNotIn("comandos_sugeridos", cuerpo["tickets"][0])
+        self.assertNotIn("notas_tecnico", cuerpo["tickets"][0])
 
 
 if __name__ == "__main__":

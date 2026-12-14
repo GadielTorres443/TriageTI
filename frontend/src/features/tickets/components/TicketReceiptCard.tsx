@@ -171,6 +171,27 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
             </Box>
 
             <Box sx={receiptStyles.body}>
+                {ticket.correo_solicitante && (
+                    <Alert
+                        severity={ticket.correo_usuario_enviado ? 'success' : 'info'}
+                        sx={{ borderRadius: 2 }}
+                    >
+                        {ticket.correo_usuario_enviado ? (
+                            <>
+                                Enviamos la confirmación y tu folio{' '}
+                                <strong>{ticket.id}</strong> a{' '}
+                                <strong>{ticket.correo_solicitante}</strong>.
+                            </>
+                        ) : (
+                            <>
+                                Folio <strong>{ticket.id}</strong> vinculado a{' '}
+                                <strong>{ticket.correo_solicitante}</strong>. Usa ese correo para
+                                seguir el estatus en vivo.
+                            </>
+                        )}
+                    </Alert>
+                )}
+
                 {ticket.guardrail && ticket.guardrail.datos_ocultos.length > 0 && (
                     <Alert severity='info' sx={{ borderRadius: 2 }}>
                         Por tu seguridad ocultamos automáticamente datos sensibles (

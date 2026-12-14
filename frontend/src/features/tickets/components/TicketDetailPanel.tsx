@@ -264,7 +264,8 @@ export const TicketDetailPanel: React.FC<TicketDetailPanelProps> = ({
             <Box sx={detailPanelStyles.contentWrap}>
                 <Typography variant='h4'>{ticket.titulo_resumen}</Typography>
                 <Typography sx={detailPanelStyles.subMeta}>
-                    <strong>{ticket.solicitante}</strong> ·{' '}
+                    <strong>{ticket.solicitante}</strong>
+                    {ticket.correo_solicitante ? ` · ${ticket.correo_solicitante}` : ''} ·{' '}
                     {formatFullDateTime(ticket.creado_en)}
                 </Typography>
 

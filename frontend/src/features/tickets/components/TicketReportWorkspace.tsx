@@ -2,7 +2,7 @@
  * Portal del Usuario (/) — Interfaz colorida, limpia y directa para reportar problemas de TI.
  */
 import React, { useCallback, useState } from 'react';
-import { Box, Button, Paper, TextField, Typography } from '@mui/material';
+import { Box, Button, Grid, Paper, TextField, Typography } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';
 import { SendRounded } from '@mui/icons-material';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -92,6 +92,7 @@ export const TicketReportWorkspace: React.FC = () => {
         resolver: zodResolver(ticketReportSchema),
         defaultValues: {
             solicitante: '',
+            correo_solicitante: '',
             descripcion: '',
         },
     });
@@ -101,6 +102,7 @@ export const TicketReportWorkspace: React.FC = () => {
     const handleApplyPreset = useCallback(
         (preset: TicketScenarioPreset): void => {
             setValue('solicitante', preset.solicitante, { shouldValidate: true });
+            setValue('correo_solicitante', preset.correo_solicitante, { shouldValidate: true });
             setValue('descripcion', preset.descripcion, { shouldValidate: true });
         },
         [setValue],
@@ -108,13 +110,20 @@ export const TicketReportWorkspace: React.FC = () => {
 
     const onSubmit = useCallback(
         (values: TicketReportFormValues): void => {
+            const correoLimpio = values.correo_solicitante.trim().toLowerCase();
             createTicketMutation.mutate(
                 {
                     solicitante: values.solicitante.trim() || undefined,
+                    correo_solicitante: correoLimpio,
                     descripcion: values.descripcion.trim(),
                 },
                 {
                     onSuccess: (created: Ticket): void => {
+                        try {
+                            sessionStorage.setItem('TRIAGE_LAST_USER_EMAIL', correoLimpio);
+                        } catch {
+                            // Ignorar si sessionStorage no está disponible
+                        }
                         setSubmittedTicket(created);
                     },
                 },
@@ -124,7 +133,7 @@ export const TicketReportWorkspace: React.FC = () => {
     );
 
     const handleReportAnother = useCallback((): void => {
-        reset({ solicitante: '', descripcion: '' });
+        reset({ solicitante: '', correo_solicitante: '', descripcion: '' });
         setSubmittedTicket(null);
     }, [reset]);
 
@@ -159,29 +168,56 @@ export const TicketReportWorkspace: React.FC = () => {
                             <Box sx={portalStyles.accentStrip} />
                             <form onSubmit={handleSubmit(onSubmit)} noValidate>
                                 <Box sx={portalStyles.formInner}>
-                                    <Box>
-                                        <Typography
-                                            component='label'
-                                            htmlFor='input-solicitante'
-                                            sx={{
-                                                display: 'block',
-                                                fontSize: '0.84rem',
-                                                fontWeight: 700,
-                                                mb: 0.75,
-                                            }}
-                                        >
-                                            Tu nombre y área
-                                        </Typography>
-                                        <TextField
-                                            id='input-solicitante'
-                                            {...register('solicitante')}
-                                            placeholder='Ej. Laura Méndez — Operaciones'
-                                            error={!!errors.solicitante}
-                                            helperText={errors.solicitante?.message}
-                                            size='small'
-                                            fullWidth
-                                        />
-                                    </Box>
+                                    <Grid container spacing={2}>
+                                        <Grid size={{ xs: 12, sm: 6 }}>
+                                            <Typography
+                                                component='label'
+                                                htmlFor='input-solicitante'
+                                                sx={{
+                                                    display: 'block',
+                                                    fontSize: '0.84rem',
+                                                    fontWeight: 700,
+                                                    mb: 0.75,
+                                                }}
+                                            >
+                                                Tu nombre y área
+                                            </Typography>
+                                            <TextField
+                                                id='input-solicitante'
+                                                {...register('solicitante')}
+                                                placeholder='Ej. Laura Méndez — Operaciones'
+                                                error={!!errors.solicitante}
+                                                helperText={errors.solicitante?.message}
+                                                size='small'
+                                                fullWidth
+                                            />
+                                        </Grid>
+
+                                        <Grid size={{ xs: 12, sm: 6 }}>
+                                            <Typography
+                                                component='label'
+                                                htmlFor='input-correo'
+                                                sx={{
+                                                    display: 'block',
+                                                    fontSize: '0.84rem',
+                                                    fontWeight: 700,
+                                                    mb: 0.75,
+                                                }}
+                                            >
+                                                Tu correo electrónico
+                                            </Typography>
+                                            <TextField
+                                                id='input-correo'
+                                                type='email'
+                                                {...register('correo_solicitante')}
+                                                placeholder='nombre@empresa.com'
+                                                error={!!errors.correo_solicitante}
+                                                helperText={errors.correo_solicitante?.message}
+                                                size='small'
+                                                fullWidth
+                                            />
+                                        </Grid>
+                                    </Grid>
 
                                     <Box>
                                         <Box sx={portalStyles.labelRow}>

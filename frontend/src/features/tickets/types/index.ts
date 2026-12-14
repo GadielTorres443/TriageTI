@@ -4,6 +4,7 @@ export interface TicketScenarioPreset {
     key: string;
     label: string;
     solicitante: string;
+    correo_solicitante: string;
     descripcion: string;
 }
 
