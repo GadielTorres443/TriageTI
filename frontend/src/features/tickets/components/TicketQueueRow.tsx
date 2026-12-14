@@ -110,6 +110,9 @@ export const TicketQueueRow = React.memo<TicketQueueRowProps>(
                         {ticket.regla_activada && (
                             <RuleCodeTag ruleId={ticket.regla_activada.id} />
                         )}
+                        {ticket.incidente_masivo && (
+                            <RuleCodeTag ruleId={ticket.incidente_masivo.id} />
+                        )}
                     </Box>
                     <Typography component='span' sx={rowStyles.timeText}>
                         {formatRelativeTime(ticket.creado_en)}

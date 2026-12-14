@@ -4,6 +4,7 @@
  */
 import React, { useCallback, useState } from 'react';
 import {
+    Alert,
     Box,
     Button,
     Collapse,
@@ -216,6 +217,31 @@ export const TicketDetailPanel: React.FC<TicketDetailPanelProps> = ({
                         {ticket.descripcion}
                     </Typography>
                 </Box>
+
+                {ticket.incidente_masivo && (
+                    <Alert severity='error' variant='outlined' sx={{ mb: 2 }}>
+                        <strong>Incidente masivo {ticket.incidente_masivo.id}</strong>:{' '}
+                        {ticket.incidente_masivo.usuarios} usuarios reportaron un problema
+                        parecido. Tickets agrupados: {ticket.incidente_masivo.tickets.join(', ')}.
+                    </Alert>
+                )}
+                {ticket.guardrail?.ataque_prompt && (
+                    <Alert severity='warning' variant='outlined' sx={{ mb: 2 }}>
+                        <strong>Posible inyección de prompt.</strong> El reporte intentaba dar
+                        órdenes al asistente: no se envió al modelo y se clasificó con las
+                        reglas fijas.
+                    </Alert>
+                )}
+                {ticket.guardrail && ticket.guardrail.datos_ocultos.length > 0 && (
+                    <Alert severity='info' variant='outlined' sx={{ mb: 2 }}>
+                        <strong>
+                            {ticket.guardrail.fuente === 'bedrock-guardrails'
+                                ? 'Amazon Bedrock Guardrails'
+                                : 'Filtro de datos sensibles'}
+                        </strong>{' '}
+                        ocultó antes de guardar: {ticket.guardrail.datos_ocultos.join(', ')}.
+                    </Alert>
+                )}
 
                 <Grid container spacing={2}>
                     <Grid size={{ xs: 12, md: 6 }}>

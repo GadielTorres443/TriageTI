@@ -24,7 +24,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from bedrock_client import analizar_ticket_con_ia
+from bedrock_client import analizar_ticket_con_ia, generar_diagnostico_respaldo
+from guardrails import proteger_texto
+from incidentes import ID_REGLA as ID_REGLA_INCIDENTE
+from incidentes import detectar_incidente, regla_incidente
 from rules_engine import ORDEN_PRIORIDAD, evaluar_reglas, listar_catalogo_reglas
 
 logger = logging.getLogger("TriageTI")
@@ -226,6 +229,43 @@ def actualizar_estado_ticket(
         raise
 
 
+def unir_a_incidente(
+    ticket_id: str,
+    incidente: Dict[str, Any],
+    dynamodb_resource: Optional[Any] = None,
+) -> None:
+    """Marca un ticket anterior como parte del incidente y lo sube a CRÍTICA."""
+    datos = {k: v for k, v in incidente.items() if k != "nuevo"}
+    ahora = _ahora_iso()
+    if _usar_almacenamiento_local():
+        with _CANDADO_DB_LOCAL:
+            tickets = _leer_db_local()
+            for t in tickets:
+                if t.get("id") == ticket_id:
+                    t["incidente_masivo"] = datos
+                    t["prioridad"] = "critica"
+                    t["orden_prioridad"] = ORDEN_PRIORIDAD["critica"]
+                    t["actualizado_en"] = ahora
+            _escribir_db_local(tickets)
+        return
+
+    tabla = _obtener_tabla_dynamodb(dynamodb_resource)
+    try:
+        tabla.update_item(
+            Key={"id": ticket_id},
+            UpdateExpression="SET incidente_masivo = :i, prioridad = :p, orden_prioridad = :o, actualizado_en = :u",
+            ConditionExpression="attribute_exists(id)",
+            ExpressionAttributeValues={
+                ":i": datos,
+                ":p": "critica",
+                ":o": ORDEN_PRIORIDAD["critica"],
+                ":u": ahora,
+            },
+        )
+    except Exception as err:  # el ticket pudo borrarse; no debe tumbar el alta del nuevo
+        logger.warning("No se pudo unir %s al incidente %s: %s", ticket_id, incidente.get("id"), err)
+
+
 # ---------------------------------------------------------------------------
 # Notificaciones por correo (Amazon SNS)
 # ---------------------------------------------------------------------------
@@ -297,6 +337,20 @@ def enviar_alerta_critica_sns(
             f"[CRÍTICO] TriageTI #{ticket['id']} - {ticket['categoria'].upper()}: {ticket['titulo_resumen']}"
         )
 
+        avisos_extra = []
+        incidente = ticket.get("incidente_masivo")
+        if incidente:
+            avisos_extra.append(
+                f"INCIDENTE MASIVO {incidente['id']}: {incidente['usuarios']} usuarios, "
+                f"tickets {', '.join(incidente['tickets'])}"
+            )
+        guard = ticket.get("guardrail") or {}
+        if guard.get("datos_ocultos"):
+            avisos_extra.append(f"Datos sensibles ocultados: {', '.join(guard['datos_ocultos'])}")
+        if guard.get("ataque_prompt"):
+            avisos_extra.append("Posible inyección de prompt: no se usó la IA en este ticket.")
+        linea_avisos = ("\n".join(avisos_extra) + "\n\n") if avisos_extra else ""
+
         pasos_txt = "\n".join(f"  {i+1}. {p}" for i, p in enumerate(ticket.get("pasos_tecnico", [])))
         cmds_txt = "\n".join(
             f"  - {c['descripcion']}:\n    $ {c['comando']}"
@@ -313,6 +367,7 @@ def enviar_alerta_critica_sns(
             f"Prioridad Final: CRÍTICA (Prioridad IA inicial: {ticket['prioridad_ia'].upper()})\n"
             f"Tiempo Estimado: {ticket['tiempo_estimado']}\n\n"
             f"{linea_regla}\n\n"
+            f"{linea_avisos}"
             f"DESCRIPCIÓN DEL USUARIO:\n"
             f"\"{ticket['descripcion']}\"\n\n"
             f"EXPLICACIÓN:\n"
@@ -340,6 +395,30 @@ def enviar_alerta_critica_sns(
 # ---------------------------------------------------------------------------
 # Lógica de negocio de los endpoints
 # ---------------------------------------------------------------------------
+def aplicar_regla_inyeccion(resultado_reglas: Dict[str, Any], prioridad_ia: str) -> Dict[str, Any]:
+    """Sube a ALTA (si estaba por debajo) y marca la regla SEC-INYECCION-PROMPT."""
+    resultado = dict(resultado_reglas)
+    coincidentes = list(resultado.get("reglas_coincidentes", [])) + ["SEC-INYECCION-PROMPT"]
+    resultado["reglas_coincidentes"] = coincidentes
+    actual = resultado["prioridad_final"]
+    if ORDEN_PRIORIDAD[actual] >= ORDEN_PRIORIDAD["alta"]:
+        return resultado  # ya hay una regla igual o más fuerte
+    resultado["prioridad_final"] = "alta"
+    resultado["categoria_final"] = "seguridad"
+    resultado["regla_activada"] = {
+        "id": "SEC-INYECCION-PROMPT",
+        "nombre": "Intento de inyección de prompt",
+        "prioridad_minima": "alta",
+        "motivo": (
+            "El reporte intentaba dar órdenes al asistente de IA. No se envió al modelo y se "
+            "garantiza prioridad mínima ALTA para que Seguridad lo revise."
+        ),
+        "modifico_prioridad": True,
+        "prioridad_ia_original": prioridad_ia,
+    }
+    return resultado
+
+
 def procesar_nuevo_ticket(
     payload: Dict[str, Any],
     bedrock_client: Optional[Any] = None,
@@ -370,15 +449,31 @@ def procesar_nuevo_ticket(
             {"error": "La descripción excede el límite permitido de 3000 caracteres."},
         )
 
-    # 1. Análisis con IA (Amazon Bedrock)
-    resultado_ia = analizar_ticket_con_ia(descripcion, bedrock_client=bedrock_client)
+    # 0. Amazon Bedrock Guardrails (o filtro local): oculta datos sensibles y detecta
+    #    inyección de prompt. A partir de aquí solo se guarda y se envía "texto_seguro".
+    proteccion = proteger_texto(descripcion, bedrock_client=bedrock_client)
+    texto_seguro = proteccion["texto"]
 
-    # 2. Guardrails: Motor de reglas deterministas (tiene la última palabra en incidentes críticos)
+    # 1. Análisis con IA (Amazon Bedrock). Si el texto parece un ataque al modelo,
+    #    no se le pasa: se clasifica con el motor de respaldo y las reglas.
+    if proteccion["ataque_prompt"]:
+        resultado_ia = generar_diagnostico_respaldo(texto_seguro, motivo_fallback="guardrail-bloqueo")
+        # El título no repite el texto del atacante (también iría en el asunto del correo)
+        resultado_ia["titulo_resumen"] = "Posible intento de inyección de prompt"
+    else:
+        resultado_ia = analizar_ticket_con_ia(texto_seguro, bedrock_client=bedrock_client)
+
+    # 2. Guardrails: Motor de reglas deterministas (tiene la última palabra en incidentes críticos).
+    #    Evalúa el texto original en memoria: ocultar una contraseña no le quita información.
     resultado_reglas = evaluar_reglas(
         descripcion=descripcion,
         prioridad_ia=resultado_ia["prioridad_ia"],
         categoria_ia=resultado_ia["categoria"],
     )
+
+    # Un intento de manipular al asistente es en sí un evento de seguridad: mínimo ALTA.
+    if proteccion["ataque_prompt"]:
+        resultado_reglas = aplicar_regla_inyeccion(resultado_reglas, resultado_ia["prioridad_ia"])
 
     prioridad_final = resultado_reglas["prioridad_final"]
     categoria_final = resultado_reglas["categoria_final"]
@@ -400,7 +495,7 @@ def procesar_nuevo_ticket(
         "creado_en": ahora,
         "actualizado_en": ahora,
         "solicitante": solicitante,
-        "descripcion": descripcion,
+        "descripcion": texto_seguro,
         "titulo_resumen": resultado_ia["titulo_resumen"],
         "categoria": categoria_final,
         "prioridad": prioridad_final,
@@ -419,10 +514,38 @@ def procesar_nuevo_ticket(
         "modelo_ia": resultado_ia["modelo_ia"],
         "alerta_sns_enviada": False,
         "estado_alerta_sns": "no-aplica",
+        "guardrail": {
+            "fuente": proteccion["fuente"],
+            "datos_ocultos": proteccion["datos_ocultos"],
+            "ataque_prompt": proteccion["ataque_prompt"],
+        },
     }
 
-    # 3. Aviso por correo si es CRÍTICA (Amazon SNS)
-    if prioridad_final == "critica":
+    # 2b. Incidente masivo: varios usuarios con el mismo problema en pocos minutos
+    incidente = None
+    try:
+        incidente = detectar_incidente(
+            ticket, listar_tickets(dynamodb_resource=dynamodb_resource), texto_original=descripcion
+        )
+    except Exception as exc:  # la agrupación nunca debe impedir crear el ticket
+        logger.warning("No se pudo evaluar la agrupación de incidentes: %s", exc)
+    if incidente:
+        ticket["incidente_masivo"] = {k: v for k, v in incidente.items() if k != "nuevo"}
+        regla_actual = ticket["regla_activada"]
+        if not regla_actual or ORDEN_PRIORIDAD[regla_actual["prioridad_minima"]] < ORDEN_PRIORIDAD["critica"]:
+            ticket["regla_activada"] = regla_incidente(incidente, ticket["prioridad"])
+            ticket["explicacion_prioridad"] = ticket["regla_activada"]["motivo"]
+        ticket["reglas_coincidentes"] = list(ticket["reglas_coincidentes"]) + [ID_REGLA_INCIDENTE]
+        ticket["prioridad"] = "critica"
+        ticket["orden_prioridad"] = ORDEN_PRIORIDAD["critica"]
+        prioridad_final = "critica"
+        regla_activada = ticket["regla_activada"]
+
+    # 3. Aviso por correo si es CRÍTICA (Amazon SNS). Un incidente masivo avisa una sola vez:
+    #    cuando se forma; los tickets que se suman después no mandan más correos.
+    if incidente and not incidente["nuevo"]:
+        ticket["estado_alerta_sns"] = f"agrupado-en-{incidente['id']}"
+    elif prioridad_final == "critica":
         enviada, detalle_sns = enviar_alerta_critica_sns(
             ticket, sns_client=sns_client, dynamodb_resource=dynamodb_resource
         )
@@ -431,6 +554,10 @@ def procesar_nuevo_ticket(
 
     # 4. Guardar en cola (Amazon DynamoDB)
     guardar_ticket(ticket, dynamodb_resource=dynamodb_resource)
+    if incidente:
+        for otro_id in incidente["tickets"]:
+            if otro_id != ticket_id:
+                unir_a_incidente(otro_id, incidente, dynamodb_resource=dynamodb_resource)
 
     # 5. Log estructurado para Amazon CloudWatch
     logger.info(
@@ -445,6 +572,10 @@ def procesar_nuevo_ticket(
                 "modifico_prioridad": regla_activada["modifico_prioridad"] if regla_activada else False,
                 "alerta_sns_enviada": ticket["alerta_sns_enviada"],
                 "modelo_ia": resultado_ia["modelo_ia"],
+                "guardrail_fuente": proteccion["fuente"],
+                "datos_ocultos": proteccion["datos_ocultos"],
+                "ataque_prompt": proteccion["ataque_prompt"],
+                "incidente_masivo": incidente["id"] if incidente else None,
             },
             ensure_ascii=False,
         )

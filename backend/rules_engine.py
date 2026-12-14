@@ -183,6 +183,39 @@ REGLAS_DETERMINISTAS: List[Dict[str, Any]] = [
 ]
 
 
+# Regla que activa Amazon Bedrock Guardrails (o el filtro local) al detectar
+# un intento de inyección de prompt (ver guardrails.py y lambda_function.py).
+REGLAS_DETERMINISTAS.append(
+    {
+        "id": "SEC-INYECCION-PROMPT",
+        "nombre": "Intento de inyección de prompt",
+        "prioridad_minima": "alta",
+        "categoria_forzada": "seguridad",
+        "patrones": [],
+        "motivo": (
+            "El reporte intenta dar órdenes al asistente de IA. No se envía al modelo y "
+            "se garantiza prioridad mínima ALTA para que Seguridad lo revise."
+        ),
+    }
+)
+
+# Regla dinámica: no mira el texto de un ticket, sino cuántos reportes parecidos llegan
+# a la vez (ver incidentes.py). Va en el catálogo para que la UI la muestre.
+REGLAS_DETERMINISTAS.append(
+    {
+        "id": "INF-REPORTES-MULTIPLES",
+        "nombre": "Incidente masivo detectado por agrupación",
+        "prioridad_minima": "critica",
+        "categoria_forzada": None,
+        "patrones": [],
+        "motivo": (
+            "Varios usuarios distintos reportan un problema parecido en pocos minutos. "
+            "Se agrupan en un incidente y todos pasan a prioridad CRÍTICA."
+        ),
+    }
+)
+
+
 def _coincide_regla(texto_norm: str, regla: Dict[str, Any]) -> bool:
     """Evalúa si el texto normalizado cumple los patrones de una regla."""
     if "requiere_ambos" in regla:

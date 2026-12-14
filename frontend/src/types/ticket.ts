@@ -36,6 +36,24 @@ export interface TriggeredRule {
     prioridad_ia_original: TicketPriority;
 }
 
+export interface GuardrailInfo {
+    /** bedrock-guardrails | filtro-local | filtro-local (contingencia) */
+    fuente: string;
+    /** Tipos de dato ocultados antes de guardar el ticket (PASSWORD, EMAIL...) */
+    datos_ocultos: string[];
+    /** true si el reporte parecía un intento de inyección de prompt */
+    ataque_prompt: boolean;
+}
+
+export interface MassIncident {
+    /** Identificador del incidente (INC-xxxx) */
+    id: string;
+    /** Tickets agrupados en el incidente */
+    tickets: string[];
+    /** Usuarios distintos que reportaron el problema */
+    usuarios: number;
+}
+
 export interface Ticket {
     id: string;
     creado_en: string;
@@ -60,6 +78,8 @@ export interface Ticket {
     modelo_ia: string;
     alerta_sns_enviada: boolean;
     estado_alerta_sns?: string;
+    guardrail?: GuardrailInfo;
+    incidente_masivo?: MassIncident;
 }
 
 export interface TicketsQueueSummary {

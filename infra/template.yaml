@@ -13,6 +13,15 @@ Parameters:
     Default: us.amazon.nova-lite-v1:0
     Description: ID del modelo o inference profile de Amazon Bedrock (ej. us.amazon.nova-lite-v1:0).
 
+  MasivoUmbral:
+    Type: Number
+    Default: 3
+    Description: Usuarios distintos con un problema parecido para declarar incidente masivo.
+  MasivoVentanaMin:
+    Type: Number
+    Default: 15
+    Description: Ventana en minutos para agrupar reportes parecidos.
+
 Globals:
   Function:
     Timeout: 25
@@ -46,6 +55,35 @@ Resources:
       TopicArn: !Ref CriticalAlertsTopic
       Protocol: email
       Endpoint: !Ref AlertEmail
+
+  # 2b. Amazon Bedrock Guardrails: oculta datos sensibles y bloquea inyección de prompt
+  #     antes de que el texto llegue al modelo, a DynamoDB o al correo.
+  TriageGuardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: TriageTI-Guardrail
+      Description: Protección de los reportes de TriageTI (PII + prompt attack)
+      BlockedInputMessaging: El reporte contiene instrucciones no permitidas para el asistente.
+      BlockedOutputsMessaging: La respuesta del asistente fue bloqueada por seguridad.
+      ContentPolicyConfig:
+        FiltersConfig:
+          - Type: PROMPT_ATTACK
+            InputStrength: HIGH
+            OutputStrength: NONE
+      SensitiveInformationPolicyConfig:
+        PiiEntitiesConfig:
+          - { Type: PASSWORD, Action: ANONYMIZE }
+          - { Type: PIN, Action: ANONYMIZE }
+          - { Type: EMAIL, Action: ANONYMIZE }
+          - { Type: CREDIT_DEBIT_CARD_NUMBER, Action: ANONYMIZE }
+          - { Type: AWS_ACCESS_KEY, Action: ANONYMIZE }
+          - { Type: AWS_SECRET_KEY, Action: ANONYMIZE }
+
+  TriageGuardrailVersion:
+    Type: AWS::Bedrock::GuardrailVersion
+    Properties:
+      GuardrailIdentifier: !GetAtt TriageGuardrail.GuardrailId
+      Description: Version publicada para TriageTI
 
   # 3. API Gateway HTTP API con CORS habilitado para AWS Amplify
   TriageHttpApi:
@@ -85,6 +123,10 @@ Resources:
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           CORS_ALLOW_ORIGIN: "*"
           MAX_ALERTAS_SNS_DIA: "50"
+          GUARDRAIL_ID: !GetAtt TriageGuardrail.GuardrailId
+          GUARDRAIL_VERSION: !GetAtt TriageGuardrailVersion.Version
+          MASIVO_UMBRAL: !Ref MasivoUmbral
+          MASIVO_VENTANA_MIN: !Ref MasivoVentanaMin
       Policies:
         # Permisos minimos sobre la tabla DynamoDB especifica
         - Statement:
@@ -110,6 +152,12 @@ Resources:
               Resource:
                 - "arn:aws:bedrock:*::foundation-model/*"
                 - !Sub "arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*"
+            # Permiso mínimo para aplicar SOLO el guardrail de TriageTI
+            - Sid: BedrockGuardrailLeastPrivilege
+              Effect: Allow
+              Action:
+                - bedrock:ApplyGuardrail
+              Resource: !GetAtt TriageGuardrail.GuardrailArn
       Events:
         GetHealth:
           Type: HttpApi
@@ -155,6 +203,9 @@ Resources:
             Method: PUT
 
 Outputs:
+  GuardrailId:
+    Description: ID del guardrail de Amazon Bedrock
+    Value: !GetAtt TriageGuardrail.GuardrailId
   ApiBaseUrl:
     Description: URL Base de API Gateway (copiala en frontend/config.js)
     Value: !Sub "https://${TriageHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
