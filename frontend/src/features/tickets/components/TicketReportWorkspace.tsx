@@ -17,6 +17,7 @@ import type { TicketReportFormValues } from '../helpers/ticketValidation';
 import { useCreateTicket } from '../hooks/useTicketMutations';
 import type { TicketScenarioPreset } from '../types';
 import { TicketReceiptCard } from './TicketReceiptCard';
+import { TicketStatusLookup } from './TicketStatusLookup';
 
 const PRESET_ACCENTS: Record<string, { bg: string; border: string; text: string }> = {
     ransomware: { bg: '#fff1f2', border: '#fecdd3', text: '#be123c' },
@@ -271,6 +272,8 @@ export const TicketReportWorkspace: React.FC = () => {
                                 </Box>
                             </form>
                         </Paper>
+
+                        <TicketStatusLookup />
                     </>
                 )}
             </Box>

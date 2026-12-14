@@ -2,7 +2,7 @@
  * Panel derecho de trabajo del técnico con botones de estado con color semántico,
  * auditoría de reglas deterministas, pasos técnicos y comandos copiables.
  */
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
     Alert,
     Box,
@@ -11,6 +11,7 @@ import {
     Grid,
     IconButton,
     Paper,
+    TextField,
     Tooltip,
     Typography,
 } from '@mui/material';
@@ -20,6 +21,7 @@ import {
     ExpandLess,
     ExpandMore,
     OpenInNew,
+    SaveOutlined,
 } from '@mui/icons-material';
 import { useNavigate } from '@tanstack/react-router';
 import { MONO_FONT_FAMILY } from '@/config/theme';
@@ -27,7 +29,10 @@ import { useMuiSnackbar } from '@/hooks/useMuiSnackbar';
 import { formatFullDateTime } from '@/lib/formatters';
 import type { Ticket, TicketStatus } from '~types';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../helpers/ticketHelpers';
-import { useUpdateTicketStatus } from '../hooks/useTicketMutations';
+import {
+    useUpdateTicketNotes,
+    useUpdateTicketStatus,
+} from '../hooks/useTicketMutations';
 import { CategoryBadge, PriorityBadge, RuleCodeTag } from './PriorityBadge';
 import { detailPanelStyles } from './TicketDetailPanel.styles';
 
@@ -59,7 +64,20 @@ export const TicketDetailPanel: React.FC<TicketDetailPanelProps> = ({
     const navigate = useNavigate();
     const { showInfo, showError } = useMuiSnackbar();
     const updateStatusMutation = useUpdateTicketStatus();
+    const updateNotesMutation = useUpdateTicketNotes();
     const [showUserSteps, setShowUserSteps] = useState<boolean>(false);
+    const [notesDraft, setNotesDraft] = useState<string>(ticket.notas_tecnico ?? '');
+
+    useEffect(() => {
+        setNotesDraft(ticket.notas_tecnico ?? '');
+    }, [ticket.id, ticket.notas_tecnico]);
+
+    const handleSaveNotes = useCallback((): void => {
+        updateNotesMutation.mutate({
+            ticketId: ticket.id,
+            notasTecnico: notesDraft.trim(),
+        });
+    }, [notesDraft, ticket.id, updateNotesMutation]);
 
     const handleStatusChange = useCallback(
         (nextStatus: TicketStatus): void => {
@@ -372,6 +390,47 @@ export const TicketDetailPanel: React.FC<TicketDetailPanelProps> = ({
                             </Box>
                         ))
                     )}
+                </Box>
+
+                <Box sx={detailPanelStyles.sectionBlock}>
+                    <Typography sx={detailPanelStyles.sectionLabel}>
+                        Notas internas del técnico
+                    </Typography>
+                    <TextField
+                        value={notesDraft}
+                        onChange={(e) => setNotesDraft(e.target.value)}
+                        placeholder='Registra aquí el diagnóstico, acciones aplicadas o causa raíz...'
+                        multiline
+                        minRows={2}
+                        maxRows={6}
+                        size='small'
+                        fullWidth
+                        slotProps={{ htmlInput: { maxLength: 2000 } }}
+                    />
+                    <Box
+                        sx={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            mt: 1,
+                        }}
+                    >
+                        <Typography sx={{ fontSize: '0.73rem', color: 'text.secondary' }}>
+                            Visible únicamente en el Panel Admin
+                        </Typography>
+                        <Button
+                            size='small'
+                            variant='outlined'
+                            startIcon={<SaveOutlined fontSize='small' />}
+                            disabled={
+                                updateNotesMutation.isPending ||
+                                notesDraft.trim() === (ticket.notas_tecnico ?? '').trim()
+                            }
+                            onClick={handleSaveNotes}
+                        >
+                            {updateNotesMutation.isPending ? 'Guardando...' : 'Guardar nota'}
+                        </Button>
+                    </Box>
                 </Box>
 
                 <Box sx={detailPanelStyles.userReplyBox}>

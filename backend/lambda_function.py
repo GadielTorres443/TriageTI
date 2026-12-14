@@ -12,6 +12,7 @@ Compatible tanto con Amazon API Gateway REST API (v1) como HTTP API (v2).
 """
 
 import binascii
+import hmac
 import json
 import logging
 import os
@@ -35,9 +36,9 @@ logger.setLevel(logging.INFO)
 
 ESTADOS_VALIDOS = {"abierto", "en curso", "resuelto"}
 
-AWS_REGION = os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))
-TICKETS_TABLE = os.environ.get("TICKETS_TABLE", "TriageTI-Tickets")
-SNS_TOPIC_ARN = os.environ.get("SNS_TOPIC_ARN", "")
+AWS_REGION = os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1")).strip()
+TICKETS_TABLE = os.environ.get("TICKETS_TABLE", "TriageTI-Tickets").strip()
+SNS_TOPIC_ARN = os.environ.get("SNS_TOPIC_ARN", "").strip()
 LOCAL_DB_PATH = Path(
     os.environ.get(
         "LOCAL_DB_PATH",
@@ -74,13 +75,48 @@ def _ahora_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _admin_protegido() -> bool:
+    return bool(os.environ.get("ADMIN_TOKEN", "").strip())
+
+
+def _es_admin_autorizado(event: Dict[str, Any]) -> bool:
+    token_esperado = os.environ.get("ADMIN_TOKEN", "").strip()
+    if not token_esperado:
+        return True
+    headers = event.get("headers") or {}
+    if not isinstance(headers, dict):
+        return False
+    recibido = ""
+    for clave, valor in headers.items():
+        if not isinstance(clave, str) or not isinstance(valor, str):
+            continue
+        k = clave.lower()
+        if k == "x-admin-token":
+            recibido = valor.strip()
+            break
+        if k == "authorization" and valor.lower().startswith("bearer "):
+            recibido = valor[7:].strip()
+    if not recibido:
+        return False
+    return hmac.compare_digest(recibido, token_esperado)
+
+
+def _respuesta_no_autorizado() -> Dict[str, Any]:
+    return _respuesta_http(
+        401,
+        {"error": "Acceso restringido. Ingresa la clave de administrador válida."},
+    )
+
+
 def _respuesta_http(status_code: int, body: Any) -> Dict[str, Any]:
     return {
         "statusCode": status_code,
         "headers": {
             "Content-Type": "application/json; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": os.environ.get("CORS_ALLOW_ORIGIN", "*"),
-            "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Requested-With",
+            "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Requested-With,X-Admin-Token",
             "Access-Control-Allow-Methods": "GET,POST,PATCH,PUT,OPTIONS",
         },
         "body": json.dumps(body, ensure_ascii=False, cls=DecimalEncoder),
@@ -190,9 +226,10 @@ def listar_tickets(
     return items
 
 
-def actualizar_estado_ticket(
+def actualizar_ticket(
     ticket_id: str,
-    nuevo_estado: str,
+    nuevo_estado: Optional[str] = None,
+    notas_tecnico: Optional[str] = None,
     dynamodb_resource: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     ahora = _ahora_iso()
@@ -204,7 +241,10 @@ def actualizar_estado_ticket(
             tickets = _leer_db_local()
             for t in tickets:
                 if t.get("id") == ticket_id:
-                    t["estado"] = nuevo_estado
+                    if nuevo_estado is not None:
+                        t["estado"] = nuevo_estado
+                    if notas_tecnico is not None:
+                        t["notas_tecnico"] = notas_tecnico
                     t["actualizado_en"] = ahora
                     _escribir_db_local(tickets)
                     return t
@@ -213,20 +253,47 @@ def actualizar_estado_ticket(
     tabla = _obtener_tabla_dynamodb(dynamodb_resource)
     from botocore.exceptions import ClientError
 
+    partes = ["actualizado_en = :u"]
+    nombres: Dict[str, str] = {}
+    valores: Dict[str, Any] = {":u": ahora}
+
+    if nuevo_estado is not None:
+        partes.append("#est = :e")
+        nombres["#est"] = "estado"
+        valores[":e"] = nuevo_estado
+    if notas_tecnico is not None:
+        partes.append("notas_tecnico = :n")
+        valores[":n"] = notas_tecnico
+
+    kwargs: Dict[str, Any] = {
+        "Key": {"id": ticket_id},
+        "UpdateExpression": "SET " + ", ".join(partes),
+        "ConditionExpression": "attribute_exists(id)",
+        "ExpressionAttributeValues": valores,
+        "ReturnValues": "ALL_NEW",
+    }
+    if nombres:
+        kwargs["ExpressionAttributeNames"] = nombres
+
     try:
-        res = tabla.update_item(
-            Key={"id": ticket_id},
-            UpdateExpression="SET #est = :e, actualizado_en = :u",
-            ConditionExpression="attribute_exists(id)",
-            ExpressionAttributeNames={"#est": "estado"},
-            ExpressionAttributeValues={":e": nuevo_estado, ":u": ahora},
-            ReturnValues="ALL_NEW",
-        )
+        res = tabla.update_item(**kwargs)
         return res.get("Attributes")
     except ClientError as err:
         if err.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
             return None
         raise
+
+
+def actualizar_estado_ticket(
+    ticket_id: str,
+    nuevo_estado: str,
+    dynamodb_resource: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    return actualizar_ticket(
+        ticket_id,
+        nuevo_estado=nuevo_estado,
+        dynamodb_resource=dynamodb_resource,
+    )
 
 
 def unir_a_incidente(
@@ -684,13 +751,21 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                     "servicio": "TriageTI API",
                     "region": AWS_REGION,
                     "modo_almacenamiento": "local" if _usar_almacenamiento_local() else "dynamodb",
+                    "admin_protegido": _admin_protegido(),
                 },
             )
+
+        if metodo == "POST" and ruta == "/admin/verify":
+            if not _es_admin_autorizado(event):
+                return _respuesta_no_autorizado()
+            return _respuesta_http(200, {"ok": True})
 
         if metodo == "GET" and ruta == "/rules":
             return _respuesta_http(200, {"reglas": listar_catalogo_reglas()})
 
         if metodo == "GET" and ruta == "/tickets":
+            if not _es_admin_autorizado(event):
+                return _respuesta_no_autorizado()
             params = event.get("queryStringParameters") or {}
             estado = (params.get("estado") or "").lower().strip() or None
             try:
@@ -722,9 +797,48 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             codigo, respuesta = procesar_nuevo_ticket(payload)
             return _respuesta_http(codigo, respuesta)
 
-        # GET, PATCH o PUT /tickets/{id}
+        # GET /tickets/{id}/estado — Consulta pública acotada para seguimiento del usuario
+        coincidencia_estado = re.match(r"^/tickets/([A-Za-z0-9_-]+)/estado$", ruta)
+        if metodo == "GET" and coincidencia_estado:
+            ticket_id = coincidencia_estado.group(1)
+            encontrado = obtener_ticket_por_id(ticket_id)
+            if not encontrado:
+                return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
+            inc = encontrado.get("incidente_masivo")
+            inc_publico = (
+                {
+                    "id": inc.get("id"),
+                    "usuarios": inc.get("usuarios"),
+                    "ventana_min": inc.get("ventana_min"),
+                }
+                if isinstance(inc, dict)
+                else None
+            )
+            return _respuesta_http(
+                200,
+                {
+                    "ticket": {
+                        "id": encontrado.get("id"),
+                        "titulo_resumen": encontrado.get("titulo_resumen"),
+                        "categoria": encontrado.get("categoria"),
+                        "prioridad": encontrado.get("prioridad"),
+                        "estado": encontrado.get("estado"),
+                        "tiempo_estimado": encontrado.get("tiempo_estimado"),
+                        "creado_en": encontrado.get("creado_en"),
+                        "actualizado_en": encontrado.get("actualizado_en"),
+                        "explicacion_prioridad": encontrado.get("explicacion_prioridad"),
+                        "mensaje_usuario": encontrado.get("mensaje_usuario"),
+                        "pasos_usuario": encontrado.get("pasos_usuario") or [],
+                        "incidente_masivo": inc_publico,
+                    }
+                },
+            )
+
+        # GET, PATCH o PUT /tickets/{id} (solo administrador si ADMIN_TOKEN está configurado)
         coincidencia = re.match(r"^/tickets/([A-Za-z0-9_-]+)$", ruta)
         if metodo == "GET" and coincidencia:
+            if not _es_admin_autorizado(event):
+                return _respuesta_no_autorizado()
             ticket_id = coincidencia.group(1)
             encontrado = obtener_ticket_por_id(ticket_id)
             if not encontrado:
@@ -732,31 +846,62 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             return _respuesta_http(200, {"ticket": encontrado})
 
         if metodo in ("PATCH", "PUT") and coincidencia:
+            if not _es_admin_autorizado(event):
+                return _respuesta_no_autorizado()
             ticket_id = coincidencia.group(1)
             payload = _leer_cuerpo_objeto(event)
             if payload is None:
                 return _respuesta_cuerpo_invalido()
-            estado_raw = payload.get("estado")
-            nuevo_estado = estado_raw.lower().strip() if isinstance(estado_raw, str) else ""
 
-            if nuevo_estado not in ESTADOS_VALIDOS:
+            tiene_estado = "estado" in payload
+            tiene_notas = "notas_tecnico" in payload
+            if not tiene_estado and not tiene_notas:
                 return _respuesta_http(
                     400,
-                    {
-                        "error": f"Estado inválido. Valores permitidos: {', '.join(sorted(ESTADOS_VALIDOS))}."
-                    },
+                    {"error": "Debes enviar 'estado' o 'notas_tecnico' para actualizar."},
                 )
 
-            actualizado = actualizar_estado_ticket(ticket_id, nuevo_estado)
+            nuevo_estado: Optional[str] = None
+            if tiene_estado:
+                estado_raw = payload.get("estado")
+                cand = estado_raw.lower().strip() if isinstance(estado_raw, str) else ""
+                if cand not in ESTADOS_VALIDOS:
+                    return _respuesta_http(
+                        400,
+                        {
+                            "error": f"Estado inválido. Valores permitidos: {', '.join(sorted(ESTADOS_VALIDOS))}."
+                        },
+                    )
+                nuevo_estado = cand
+
+            notas_tecnico: Optional[str] = None
+            if tiene_notas:
+                notas_raw = payload.get("notas_tecnico")
+                if not isinstance(notas_raw, str):
+                    return _respuesta_http(400, {"error": "Las notas del técnico deben ser texto."})
+                notas_limpias = notas_raw.strip()
+                if len(notas_limpias) > 2000:
+                    return _respuesta_http(
+                        400,
+                        {"error": "Las notas del técnico no pueden superar los 2000 caracteres."},
+                    )
+                notas_tecnico = notas_limpias
+
+            actualizado = actualizar_ticket(
+                ticket_id,
+                nuevo_estado=nuevo_estado,
+                notas_tecnico=notas_tecnico,
+            )
             if not actualizado:
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
 
             logger.info(
                 json.dumps(
                     {
-                        "evento": "TICKET_ESTADO_ACTUALIZADO",
+                        "evento": "TICKET_ACTUALIZADO",
                         "ticket_id": ticket_id,
                         "nuevo_estado": nuevo_estado,
+                        "notas_actualizadas": notas_tecnico is not None,
                     }
                 )
             )

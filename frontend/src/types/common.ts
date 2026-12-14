@@ -7,6 +7,7 @@ export interface HealthResponse {
     servicio: string;
     region: string;
     modo_almacenamiento: 'local' | 'dynamodb' | string;
+    admin_protegido?: boolean;
 }
 
 export interface CurrentUser {

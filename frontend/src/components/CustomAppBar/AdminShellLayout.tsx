@@ -8,18 +8,21 @@ import type { SxProps, Theme } from '@mui/material';
 import {
     BarChartRounded,
     InboxRounded,
+    LogoutRounded,
     OpenInNewRounded,
     SettingsEthernetRounded,
     ShieldRounded,
 } from '@mui/icons-material';
-import { useSuspenseQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { ErrorBoundary } from 'react-error-boundary';
 import { MONO_FONT_FAMILY } from '@/config/theme';
 import { useAppStore } from '@/hooks/useAppStore';
+import { useMuiSnackbar } from '@/hooks/useMuiSnackbar';
 import apiClient from '@/lib/apiClient';
 import type { HealthResponse, TicketsListResponse } from '~types';
 import { AppErrorBoundary } from '~components/ErrorBoundary';
+import { AdminAuthGate } from './AdminAuthGate';
 
 const shellStyles: Record<string, SxProps<Theme>> = {
     root: {
@@ -168,10 +171,24 @@ const SidebarConnectionButton: React.FC<{ onClick: () => void }> = ({ onClick })
 
 export const AdminShellLayout: React.FC = () => {
     const navigate = useNavigate();
+    const queryClient = useQueryClient();
+    const { showInfo } = useMuiSnackbar();
     const pathname = useRouterState({
         select: (state) => state.location.pathname,
     });
     const setApiDialogOpen = useAppStore((state) => state.setApiDialogOpen);
+    const adminToken = useAppStore((state) => state.adminToken);
+    const clearAdminToken = useAppStore((state) => state.clearAdminToken);
+
+    const { data: healthData } = useQuery<HealthResponse, Error>({
+        queryKey: ['health'],
+        queryFn: async (): Promise<HealthResponse> => {
+            const res = await apiClient.get<HealthResponse>('/health');
+            return res.data;
+        },
+        staleTime: 60 * 1000,
+        retry: 0,
+    });
 
     const isReportRoute = pathname.startsWith('/admin/reporte');
     const isTicketsRoute = !isReportRoute;
@@ -191,6 +208,16 @@ export const AdminShellLayout: React.FC = () => {
     const handleOpenApi = useCallback((): void => {
         setApiDialogOpen(true);
     }, [setApiDialogOpen]);
+
+    const handleLogoutAdmin = useCallback((): void => {
+        clearAdminToken();
+        queryClient.removeQueries({ queryKey: ['tickets'] });
+        showInfo('Sesión de administrador cerrada');
+    }, [clearAdminToken, queryClient, showInfo]);
+
+    if (healthData?.admin_protegido && !adminToken) {
+        return <AdminAuthGate />;
+    }
 
     const getNavSx = (active: boolean): SxProps<Theme> => ({
         justifyContent: 'flex-start',
@@ -297,6 +324,27 @@ export const AdminShellLayout: React.FC = () => {
                             <SidebarConnectionButton onClick={handleOpenApi} />
                         </Suspense>
                     </ErrorBoundary>
+
+                    {adminToken && (
+                        <Button
+                            size='small'
+                            startIcon={<LogoutRounded sx={{ fontSize: 15 }} />}
+                            onClick={handleLogoutAdmin}
+                            sx={{
+                                justifyContent: 'flex-start',
+                                color: '#fca5a5',
+                                fontSize: '0.78rem',
+                                px: 1.25,
+                                py: 0.7,
+                                '&:hover': {
+                                    backgroundColor: 'rgba(255,255,255,0.08)',
+                                    color: '#fecaca',
+                                },
+                            }}
+                        >
+                            Cerrar sesión
+                        </Button>
+                    )}
 
                     <Button
                         size='small'

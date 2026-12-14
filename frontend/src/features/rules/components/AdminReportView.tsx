@@ -2,9 +2,10 @@
  * Reporte Operativo del Panel Admin (/admin/reporte).
  * Muestra métricas visuales por prioridad, categoría, resolución y reglas deterministas activadas.
  */
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
     Box,
+    Button,
     Grid,
     Paper,
     Table,
@@ -18,6 +19,7 @@ import {
 import {
     CheckCircleOutlineRounded,
     ConfirmationNumberOutlined,
+    DownloadRounded,
     GppMaybeOutlined,
     ShieldOutlined,
 } from '@mui/icons-material';
@@ -161,13 +163,78 @@ export const AdminReportView: React.FC = () => {
         };
     }, [resumen?.resueltos, tickets]);
 
+    const handleExportCsv = useCallback((): void => {
+        const escapeCell = (val: unknown): string => {
+            const str = String(val ?? '');
+            return `"${str.replace(/"/g, '""')}"`;
+        };
+        const headers = [
+            'ID',
+            'Fecha',
+            'Solicitante',
+            'Categoría',
+            'Prioridad',
+            'Estado',
+            'Regla Activada',
+            'Incidente Masivo',
+            'Resumen',
+            'Notas Técnico',
+        ];
+        const rows = tickets.map((t) => [
+            t.id,
+            t.creado_en,
+            t.solicitante,
+            t.categoria,
+            t.prioridad,
+            t.estado,
+            t.regla_activada?.id ?? '',
+            t.incidente_masivo?.id ?? '',
+            t.titulo_resumen,
+            t.notas_tecnico ?? '',
+        ]);
+        const csvContent =
+            '\uFEFF' +
+            [headers, ...rows].map((row) => row.map(escapeCell).join(',')).join('\r\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `triageti-reporte-${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+    }, [tickets]);
+
     return (
         <Box sx={{ maxWidth: 1160, mx: 'auto', px: { xs: 2, md: 4 }, py: 3.5 }}>
-            <Box sx={{ mb: 3 }}>
-                <Typography variant='h4'>Reporte Operativo</Typography>
-                <Typography variant='body2' color='text.secondary'>
-                    Resumen en tiempo real de volumen, prioridades, categorías y reglas activadas.
-                </Typography>
+            <Box
+                sx={{
+                    mb: 3,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: 2,
+                    flexWrap: 'wrap',
+                }}
+            >
+                <Box>
+                    <Typography variant='h4'>Reporte Operativo</Typography>
+                    <Typography variant='body2' color='text.secondary'>
+                        Resumen en tiempo real de volumen, prioridades, categorías y reglas
+                        activadas.
+                    </Typography>
+                </Box>
+
+                <Button
+                    variant='outlined'
+                    size='small'
+                    startIcon={<DownloadRounded fontSize='small' />}
+                    onClick={handleExportCsv}
+                    disabled={tickets.length === 0}
+                >
+                    Exportar CSV
+                </Button>
             </Box>
 
             {/* Tarjetas KPI */}

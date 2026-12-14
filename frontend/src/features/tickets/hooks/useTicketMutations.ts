@@ -128,3 +128,30 @@ export function useUpdateTicketStatus(): UseMutationResult<
         },
     });
 }
+
+interface UpdateNotesVariables {
+    ticketId: string;
+    notasTecnico: string;
+}
+
+export function useUpdateTicketNotes(): UseMutationResult<
+    Ticket,
+    Error,
+    UpdateNotesVariables
+> {
+    const queryClient = useQueryClient();
+    const { showSuccess, showError } = useMuiSnackbar();
+
+    return useMutation<Ticket, Error, UpdateNotesVariables>({
+        mutationFn: ({ ticketId, notasTecnico }: UpdateNotesVariables) =>
+            ticketsApi.updateTicketNotes(ticketId, notasTecnico),
+        onSuccess: (updatedTicket: Ticket): void => {
+            queryClient.setQueryData<Ticket>(['ticket', updatedTicket.id], updatedTicket);
+            void queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
+            showSuccess(`Notas guardadas en ${updatedTicket.id}`);
+        },
+        onError: (error: Error): void => {
+            showError(error.message || 'No se pudieron guardar las notas');
+        },
+    });
+}

@@ -104,6 +104,7 @@ Resources:
           - Content-Type
           - Authorization
           - X-Requested-With
+          - X-Admin-Token
         AllowMethods:
           - GET
           - POST
@@ -185,6 +186,18 @@ Resources:
             ApiId: !Ref TriageHttpApi
             Path: /tickets/{id}
             Method: GET
+        GetTicketPublicStatus:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/{id}/estado
+            Method: GET
+        VerifyAdminToken:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /admin/verify
+            Method: POST
         CreateTicket:
           Type: HttpApi
           Properties:

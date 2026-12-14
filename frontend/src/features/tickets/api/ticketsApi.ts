@@ -1,10 +1,11 @@
 /**
  * Servicio centralizado de API para operaciones de tickets de TI.
- * Sigue estrictamente el formato de rutas directas (/tickets, /tickets/:id) sin prefijo /api/.
  */
 import apiClient from '@/lib/apiClient';
 import type {
     CreateTicketPayload,
+    PublicTicketStatus,
+    PublicTicketStatusResponse,
     SingleTicketResponse,
     Ticket,
     TicketsListResponse,
@@ -13,7 +14,7 @@ import type {
 
 export const ticketsApi = {
     /**
-     * Obtiene la cola completa de tickets ordenada por prioridad junto con su resumen
+     * Obtiene la cola completa de tickets ordenada por prioridad (Admin)
      */
     getTickets: async (): Promise<TicketsListResponse> => {
         const { data } = await apiClient.get<TicketsListResponse>('/tickets');
@@ -21,7 +22,7 @@ export const ticketsApi = {
     },
 
     /**
-     * Obtiene un ticket individual por su identificador (ej. TI-8F4A2C19)
+     * Obtiene un ticket individual completo por ID (Admin)
      */
     getTicket: async (ticketId: string): Promise<Ticket> => {
         const { data } = await apiClient.get<SingleTicketResponse>(
@@ -31,7 +32,17 @@ export const ticketsApi = {
     },
 
     /**
-     * Envía un nuevo reporte en lenguaje natural para análisis híbrido (Bedrock + Reglas)
+     * Consulta pública acotada del estado de un ticket para el usuario final
+     */
+    getPublicTicketStatus: async (ticketId: string): Promise<PublicTicketStatus> => {
+        const { data } = await apiClient.get<PublicTicketStatusResponse>(
+            `/tickets/${encodeURIComponent(ticketId)}/estado`,
+        );
+        return data.ticket;
+    },
+
+    /**
+     * Envía un nuevo reporte en lenguaje natural para análisis híbrido
      */
     createTicket: async (payload: CreateTicketPayload): Promise<Ticket> => {
         const { data } = await apiClient.post<SingleTicketResponse>('/tickets', payload);
@@ -39,7 +50,7 @@ export const ticketsApi = {
     },
 
     /**
-     * Actualiza el estado operativo de un ticket (abierto | en curso | resuelto)
+     * Actualiza el estado operativo de un ticket (Admin)
      */
     updateTicketStatus: async (
         ticketId: string,
@@ -50,5 +61,31 @@ export const ticketsApi = {
             { estado },
         );
         return data.ticket;
+    },
+
+    /**
+     * Guarda notas internas del técnico en un ticket (Admin)
+     */
+    updateTicketNotes: async (
+        ticketId: string,
+        notasTecnico: string,
+    ): Promise<Ticket> => {
+        const { data } = await apiClient.patch<SingleTicketResponse>(
+            `/tickets/${encodeURIComponent(ticketId)}`,
+            { notas_tecnico: notasTecnico },
+        );
+        return data.ticket;
+    },
+
+    /**
+     * Verifica la clave de administrador contra el backend
+     */
+    verifyAdminToken: async (token: string): Promise<boolean> => {
+        await apiClient.post(
+            '/admin/verify',
+            {},
+            { headers: { 'X-Admin-Token': token } },
+        );
+        return true;
     },
 };

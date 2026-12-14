@@ -47,7 +47,7 @@ class TriageLocalHandler(BaseHTTPRequestHandler):
 
     def _es_ruta_api(self, ruta: str) -> bool:
         return (
-            ruta in ("/health", "/rules", "/tickets")
+            ruta in ("/health", "/rules", "/tickets", "/admin/verify")
             or ruta.startswith("/tickets/")
             or ruta.startswith("/api/")
         )

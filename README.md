@@ -16,10 +16,10 @@ En las mesas de ayuda de TI, los usuarios reportan incidentes con sus propias pa
 **TriageTI** procesa el reporte en lenguaje natural en pocos segundos:
 1. **Clasifica el ticket:** `cuentas`, `correo`, `red`, `seguridad`, `servidores` o `equipos`.
 2. **Prioriza (`crítica`, `alta`, `media`, `baja`) y explica por qué.**
-3. **Responde de inmediato al usuario** con pasos seguros que puede probar él mismo.
-4. **Equipa al técnico** con pasos concretos de diagnóstico, comandos listos para copiar y tiempo estimado.
-5. **Avisa por correo (Amazon SNS)** al técnico de guardia si el ticket resulta **crítico**.
-6. **Gestiona la cola en tiempo real** ordenada por prioridad con estados `abierto`, `en curso` y `resuelto`.
+3. **Protege datos sensibles (Amazon Bedrock Guardrails):** anonimiza contraseñas, correos, tarjetas o llaves AWS y bloquea intentos de *prompt injection* antes de guardar o enviar alertas.
+4. **Detecta incidentes masivos por agrupación:** si 3+ usuarios distintos reportan un fallo similar en 15 minutos, agrupa los tickets y eleva automáticamente a incidente masivo crítico.
+5. **Responde de inmediato al usuario** con pasos seguros y permite consultar su folio sin iniciar sesión (`GET /tickets/{id}/estado`).
+6. **Equipa al técnico en `/admin` y `/admin/reporte`** (protegido opcionalmente con `ADMIN_TOKEN`): pasos concretos, comandos copiables, notas internas, auto-refresco en vivo, aviso por correo (Amazon SNS) y exportación a CSV.
 
 ### 🛡️ ¿Qué la hace distinta?
 **La IA no decide sola.** Después de consultar a **Amazon Bedrock**, un **Motor de Reglas Deterministas** evalúa patrones críticos de seguridad y continuidad operativa (`SEC-RANSOMWARE`, `SEC-PHISHING-COMPROMISO`, `INF-IMPACTO-MASIVO`, `ACC-CUENTA-BLOQUEADA`, etc.). Si una regla coincide, **eleva o garantiza la prioridad mínima aunque el modelo se equivoque**, y la interfaz web muestra de forma transparente **qué regla actuó**.

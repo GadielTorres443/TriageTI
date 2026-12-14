@@ -1,8 +1,9 @@
 /**
- * Hooks con useSuspenseQuery e implementación de estrategia Cache-First para tickets.
+ * Hooks con useSuspenseQuery, auto-refresco configurable y estrategia Cache-First para tickets.
  */
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import type { UseSuspenseQueryResult } from '@tanstack/react-query';
+import { useAppStore } from '@/hooks/useAppStore';
 import type { Ticket, TicketsListResponse } from '~types';
 import { ticketsApi } from '../api/ticketsApi';
 
@@ -10,12 +11,15 @@ export function useSuspenseTicketsList(): UseSuspenseQueryResult<
     TicketsListResponse,
     Error
 > {
+    const liveRefreshEnabled = useAppStore((state) => state.liveRefreshEnabled);
+
     return useSuspenseQuery<TicketsListResponse, Error>({
         queryKey: ['tickets', 'list'],
         queryFn: () => ticketsApi.getTickets(),
-        staleTime: 30 * 1000,
+        staleTime: 15 * 1000,
         gcTime: 10 * 60 * 1000,
         refetchOnWindowFocus: false,
+        refetchInterval: liveRefreshEnabled ? 20 * 1000 : false,
     });
 }
 

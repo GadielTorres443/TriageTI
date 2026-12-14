@@ -4,6 +4,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+    Alert,
     Box,
     Button,
     Grid,
@@ -13,8 +14,9 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
-import { Clear, Refresh, Search } from '@mui/icons-material';
+import { Clear, FiberManualRecord, Refresh, Search } from '@mui/icons-material';
 import { useDebounce } from 'use-debounce';
+import { useAppStore } from '@/hooks/useAppStore';
 import type { TicketFilterTab } from '~types';
 import { filterTickets } from '../helpers/ticketHelpers';
 import { useSuspenseTicketsList } from '../hooks/useSuspenseTickets';
@@ -74,6 +76,8 @@ export const SupportInboxView: React.FC<SupportInboxViewProps> = ({
     initialFilter = 'pendientes',
 }) => {
     const { data, refetch, isFetching } = useSuspenseTicketsList();
+    const liveRefreshEnabled = useAppStore((state) => state.liveRefreshEnabled);
+    const toggleLiveRefresh = useAppStore((state) => state.toggleLiveRefresh);
     const [activeFilter, setActiveFilter] = useState<TicketFilterTab>(initialFilter);
     const [searchTerm, setSearchTerm] = useState<string>('');
     const [debouncedSearch] = useDebounce(searchTerm, 300);
@@ -135,15 +139,55 @@ export const SupportInboxView: React.FC<SupportInboxViewProps> = ({
         setMobileDetailOpen(false);
     }, []);
 
+    const activeMassIncidentTicket = useMemo(() => {
+        return data.tickets.find(
+            (t) => t.estado !== 'resuelto' && Boolean(t.incidente_masivo),
+        );
+    }, [data.tickets]);
+
     const resumen = data.resumen;
 
     return (
         <Box sx={supportInboxStyles.pageWrap}>
             {/* Tira superior de indicadores en vivo */}
             <Box sx={supportInboxStyles.kpiStrip}>
-                <Typography variant='h6' sx={{ fontSize: '1.02rem' }}>
-                    Bandeja de Tickets
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                    <Typography variant='h6' sx={{ fontSize: '1.02rem' }}>
+                        Bandeja de Tickets
+                    </Typography>
+                    <Tooltip
+                        title={
+                            liveRefreshEnabled
+                                ? 'Auto-actualización activa cada 20s (clic para pausar)'
+                                : 'Auto-actualización pausada (clic para activar)'
+                        }
+                    >
+                        <Button
+                            size='small'
+                            onClick={toggleLiveRefresh}
+                            startIcon={
+                                <FiberManualRecord
+                                    sx={{
+                                        fontSize: '9px !important',
+                                        color: liveRefreshEnabled ? '#10b981' : '#94a3b8',
+                                    }}
+                                />
+                            }
+                            sx={{
+                                px: 1.1,
+                                py: 0.25,
+                                borderRadius: '999px',
+                                fontSize: '0.72rem',
+                                color: liveRefreshEnabled ? '#047857' : 'text.secondary',
+                                backgroundColor: liveRefreshEnabled ? '#ecfdf5' : '#f1f5f9',
+                                border: '1px solid',
+                                borderColor: liveRefreshEnabled ? '#a7f3d0' : 'divider',
+                            }}
+                        >
+                            {liveRefreshEnabled ? 'En vivo' : 'Pausado'}
+                        </Button>
+                    </Tooltip>
+                </Box>
 
                 <Box sx={supportInboxStyles.kpiPillsGroup}>
                     <KpiPill
@@ -176,6 +220,31 @@ export const SupportInboxView: React.FC<SupportInboxViewProps> = ({
                     />
                 </Box>
             </Box>
+
+            {activeMassIncidentTicket?.incidente_masivo && (
+                <Alert
+                    severity='error'
+                    variant='filled'
+                    sx={{ borderRadius: 0, py: 0.5, px: { xs: 2, md: 3 } }}
+                    action={
+                        <Button
+                            color='inherit'
+                            size='small'
+                            onClick={() => handleSelectTicket(activeMassIncidentTicket.id)}
+                            sx={{ fontWeight: 700 }}
+                        >
+                            Ver incidente
+                        </Button>
+                    }
+                >
+                    <strong>
+                        Incidente masivo activo ({activeMassIncidentTicket.incidente_masivo.id}):
+                    </strong>{' '}
+                    {activeMassIncidentTicket.incidente_masivo.usuarios} usuarios reportaron un
+                    problema similar (
+                    {activeMassIncidentTicket.incidente_masivo.tickets.length} tickets agrupados).
+                </Alert>
+            )}
 
             <Grid container sx={supportInboxStyles.deskGrid}>
                 <Grid

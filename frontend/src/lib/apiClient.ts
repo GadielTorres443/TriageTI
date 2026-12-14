@@ -1,10 +1,10 @@
 /**
  * Instancia única centralizada de Axios para todas las peticiones HTTP.
- * Nunca se usa prefijo /api/; las rutas apuntan directo a /tickets, /rules y /health.
+ * Adjunta X-Admin-Token automáticamente cuando existe sesión admin activa.
  */
 import axios from 'axios';
 import type { AxiosError } from 'axios';
-import { getEffectiveApiBaseUrl } from '@/hooks/useAppStore';
+import { getEffectiveApiBaseUrl, useAppStore } from '@/hooks/useAppStore';
 
 export const apiClient = axios.create({
     timeout: 28000,
@@ -16,6 +16,11 @@ export const apiClient = axios.create({
 apiClient.interceptors.request.use((config) => {
     const dynamicBase = getEffectiveApiBaseUrl();
     config.baseURL = dynamicBase || '';
+
+    const token = useAppStore.getState().adminToken;
+    if (token && !config.headers['X-Admin-Token']) {
+        config.headers['X-Admin-Token'] = token;
+    }
     return config;
 });
 
@@ -31,6 +36,9 @@ function hasErrorMessage(data: unknown): data is { error: string } {
 apiClient.interceptors.response.use(
     (response) => response,
     (error: AxiosError) => {
+        if (error.response?.status === 401 && useAppStore.getState().adminToken) {
+            useAppStore.getState().clearAdminToken();
+        }
         const payload = error.response?.data;
         if (hasErrorMessage(payload)) {
             return Promise.reject(new Error(payload.error));

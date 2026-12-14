@@ -1,6 +1,8 @@
 export type {
     CreateTicketPayload,
     GuardrailRuleDefinition,
+    PublicTicketStatus,
+    PublicTicketStatusResponse,
     SingleTicketResponse,
     SuggestedCommand,
     Ticket,

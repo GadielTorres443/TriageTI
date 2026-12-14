@@ -80,8 +80,32 @@ export interface Ticket {
     modelo_ia: string;
     alerta_sns_enviada: boolean;
     estado_alerta_sns?: string;
+    notas_tecnico?: string;
     guardrail?: GuardrailInfo;
     incidente_masivo?: MassIncident;
+}
+
+export interface PublicTicketStatus {
+    id: string;
+    titulo_resumen: string;
+    categoria: TicketCategory;
+    prioridad: TicketPriority;
+    estado: TicketStatus;
+    tiempo_estimado: string;
+    creado_en: string;
+    actualizado_en: string;
+    explicacion_prioridad: string;
+    mensaje_usuario: string;
+    pasos_usuario: string[];
+    incidente_masivo?: {
+        id: string;
+        usuarios: number;
+        ventana_min: number;
+    } | null;
+}
+
+export interface PublicTicketStatusResponse {
+    ticket: PublicTicketStatus;
 }
 
 export interface TicketsQueueSummary {

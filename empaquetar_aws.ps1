@@ -29,7 +29,9 @@ $AmplifyZip = Join-Path $DistDir "amplify_frontend.zip"
 Compress-Archive -Path @(
     (Join-Path $Root "backend\lambda_function.py"),
     (Join-Path $Root "backend\rules_engine.py"),
-    (Join-Path $Root "backend\bedrock_client.py")
+    (Join-Path $Root "backend\bedrock_client.py"),
+    (Join-Path $Root "backend\guardrails.py"),
+    (Join-Path $Root "backend\incidentes.py")
 ) -DestinationPath $LambdaZip -Force
 
 Compress-Archive -Path (Join-Path $FrontendBuildDir "*") -DestinationPath $AmplifyZip -Force
