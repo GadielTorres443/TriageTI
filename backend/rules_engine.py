@@ -44,10 +44,16 @@ REGLAS_DETERMINISTAS: List[Dict[str, Any]] = [
         "prioridad_minima": "critica",
         "categoria_forzada": "seguridad",
         "patrones": [
-            r"\bransomware\b",
-            r"\b(archivos?|documentos?|carpetas?)\b.{0,40}\b(cifrados?|encriptados?)\b",
+            r"\br[a4]ns[o0]mw[a4]re\b",
+            r"\b(archivos?|ficheros?|documentos?|carpetas?)\b.{0,40}\b(cifrados?|encriptados?)\b",
             r"\b(piden?|pidiendo|exigen?|exigiendo)\b.{0,25}\brescate\b",
-            r"\bbitcoin\b",
+            # "bitcoin" solo no basta (antes "quiero una wallet de bitcoin" era CRÍTICA):
+            r"\b(rescate|pago|pagar|pagues|piden?|exigen?)\b.{0,40}\b(bitcoin|btc|criptomonedas?)\b",
+            r"\b(bitcoin|btc)\b.{0,40}\b(rescate|pago|pagar)\b",
+            # Inglés (correos y notas de rescate suelen venir en inglés)
+            r"\b(files?|documents?)\b.{0,40}\bencrypted\b",
+            r"\bransom\b",
+            r"\.(lockbit\w*|locky|ryuk|akira|wncry)\b",
             r"secuestro\s+de\s+(datos|archivos|informacion)",
             r"nota\s+de\s+rescate",
             r"extension\s+(rara|desconocida).{0,25}no\s+abren",
@@ -95,6 +101,8 @@ REGLAS_DETERMINISTAS: List[Dict[str, Any]] = [
             r"robo\s+de\s+(credenciales|contrasenas|datos)",
             r"ataque\s+ddos",
             r"inicio\s+de\s+sesion\s+desde\s+otro\s+pais",
+            r"alguien\s+(esta\s+)?(usando|conectado\s+a|dentro\s+de|entro\s+(a|en)|entrando\s+(a|en)|accedio\s+a)\s+(en\s+)?mi\s+(sesion|cuenta|correo|equipo)",
+            r"(entraron|accedieron)\s+(a|en)\s+mi\s+(sesion|cuenta|correo|equipo)",
         ],
         "motivo": (
             "Indicios de compromiso activo de seguridad, acceso no autorizado o fuga de información. "
@@ -111,8 +119,11 @@ REGLAS_DETERMINISTAS: List[Dict[str, Any]] = [
             r"todo\s+el\s+(edificio|equipo|departamento)",
             r"todos\s+los\s+(usuarios|empleados|equipos|companeros)",
             r"nadie\s+(tiene|puede)\s+(internet|red|acceso|entrar|trabajar|correo)",
+            r"ningun[oa]?\s+(tiene|puede)\s+(internet|red|acceso|entrar|trabajar|correo|conectarse)",
+            r"(se\s+cayo|no\s+hay|sin)\s+(el\s+|la\s+)?(internet|red|correo|wifi)\s+para\s+todos",
             r"caida\s+(general|masiva|total)",
             r"(produccion|servidor\s+principal|erp|sistema\s+central)\s+(esta\s+)?caid[oa]",
+            r"(servidor|sistema|base\s+de\s+datos)\s+de\s+produccion\s+(no\s+(arranca|responde|levanta|funciona)|esta\s+caid[oa]|se\s+cayo)",
         ],
         "motivo": (
             "El incidente impacta a toda la oficina, múltiples usuarios o un servicio central en producción. "

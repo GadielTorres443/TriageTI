@@ -11,10 +11,13 @@ Orquesta:
 Compatible tanto con Amazon API Gateway REST API (v1) como HTTP API (v2).
 """
 
+import binascii
 import json
 import logging
 import os
 import re
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -38,6 +41,17 @@ LOCAL_DB_PATH = Path(
         str(Path(__file__).resolve().parent / ".local_tickets.json"),
     )
 )
+
+
+# Límites anti-abuso (configurables por variable de entorno)
+MAX_ALERTAS_SNS_DIA = int(os.environ.get("MAX_ALERTAS_SNS_DIA", "50"))
+LIMITE_LISTADO_DEFECTO = 200
+LIMITE_LISTADO_MAX = 500
+PREFIJO_INTERNO = "__"  # ids reservados (contadores), nunca se listan como tickets
+
+# Un solo proceso (servidor local con hilos): este candado evita que dos peticiones
+# lean y escriban el JSON a la vez y se pisen (antes se perdían tickets o se rompía el fichero).
+_CANDADO_DB_LOCAL = threading.Lock()
 
 
 class DecimalEncoder(json.JSONEncoder):
@@ -77,16 +91,30 @@ def _leer_db_local() -> List[Dict[str, Any]]:
     if not LOCAL_DB_PATH.exists():
         return []
     try:
-        return json.loads(LOCAL_DB_PATH.read_text(encoding="utf-8"))
-    except Exception:
+        datos = json.loads(LOCAL_DB_PATH.read_text(encoding="utf-8"))
+        if not isinstance(datos, list):
+            raise ValueError("el fichero no contiene una lista")
+        return datos
+    except Exception as exc:
+        # Antes se devolvía [] y el siguiente guardado borraba TODOS los tickets.
+        # Ahora se aparta el fichero dañado para poder recuperarlo a mano.
+        respaldo = LOCAL_DB_PATH.with_name(f"{LOCAL_DB_PATH.name}.corrupto-{time.time_ns()}")
+        try:
+            LOCAL_DB_PATH.replace(respaldo)
+        except OSError:
+            pass
+        logger.error("Base local dañada (%s); copia apartada en %s", exc, respaldo)
         return []
 
 
 def _escribir_db_local(tickets: List[Dict[str, Any]]) -> None:
-    LOCAL_DB_PATH.write_text(
+    # Escritura atómica: se escribe un temporal y se renombra (nunca queda medio fichero).
+    temporal = LOCAL_DB_PATH.with_name(f"{LOCAL_DB_PATH.name}.tmp")
+    temporal.write_text(
         json.dumps(tickets, ensure_ascii=False, indent=2, cls=DecimalEncoder),
         encoding="utf-8",
     )
+    os.replace(temporal, LOCAL_DB_PATH)
 
 
 def _obtener_tabla_dynamodb(dynamodb_resource: Optional[Any] = None) -> Any:
@@ -99,9 +127,10 @@ def _obtener_tabla_dynamodb(dynamodb_resource: Optional[Any] = None) -> Any:
 
 def guardar_ticket(ticket: Dict[str, Any], dynamodb_resource: Optional[Any] = None) -> None:
     if _usar_almacenamiento_local():
-        tickets = _leer_db_local()
-        tickets.append(ticket)
-        _escribir_db_local(tickets)
+        with _CANDADO_DB_LOCAL:
+            tickets = _leer_db_local()
+            tickets.append(ticket)
+            _escribir_db_local(tickets)
         return
 
     tabla = _obtener_tabla_dynamodb(dynamodb_resource)
@@ -112,8 +141,12 @@ def obtener_ticket_por_id(
     ticket_id: str,
     dynamodb_resource: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
+    if ticket_id.startswith(PREFIJO_INTERNO):
+        return None
     if _usar_almacenamiento_local():
-        for t in _leer_db_local():
+        with _CANDADO_DB_LOCAL:
+            tickets = _leer_db_local()
+        for t in tickets:
             if t.get("id") == ticket_id:
                 return t
         return None
@@ -128,7 +161,8 @@ def listar_tickets(
     dynamodb_resource: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     if _usar_almacenamiento_local():
-        items = _leer_db_local()
+        with _CANDADO_DB_LOCAL:
+            items = _leer_db_local()
     else:
         tabla = _obtener_tabla_dynamodb(dynamodb_resource)
         respuesta = tabla.scan()
@@ -137,6 +171,7 @@ def listar_tickets(
             respuesta = tabla.scan(ExclusiveStartKey=respuesta["LastEvaluatedKey"])
             items.extend(respuesta.get("Items", []))
 
+    items = [t for t in items if not str(t.get("id", "")).startswith(PREFIJO_INTERNO)]
     if estado_filtro and estado_filtro in ESTADOS_VALIDOS:
         items = [t for t in items if t.get("estado") == estado_filtro]
 
@@ -159,14 +194,17 @@ def actualizar_estado_ticket(
 ) -> Optional[Dict[str, Any]]:
     ahora = _ahora_iso()
 
+    if ticket_id.startswith(PREFIJO_INTERNO):
+        return None
     if _usar_almacenamiento_local():
-        tickets = _leer_db_local()
-        for t in tickets:
-            if t.get("id") == ticket_id:
-                t["estado"] = nuevo_estado
-                t["actualizado_en"] = ahora
-                _escribir_db_local(tickets)
-                return t
+        with _CANDADO_DB_LOCAL:
+            tickets = _leer_db_local()
+            for t in tickets:
+                if t.get("id") == ticket_id:
+                    t["estado"] = nuevo_estado
+                    t["actualizado_en"] = ahora
+                    _escribir_db_local(tickets)
+                    return t
         return None
 
     tabla = _obtener_tabla_dynamodb(dynamodb_resource)
@@ -191,9 +229,42 @@ def actualizar_estado_ticket(
 # ---------------------------------------------------------------------------
 # Notificaciones por correo (Amazon SNS)
 # ---------------------------------------------------------------------------
+def _reservar_cupo_alerta(dynamodb_resource: Optional[Any] = None) -> bool:
+    """
+    Cuenta las alertas SNS del día en un ítem interno de DynamoDB (suma atómica).
+    Devuelve False si ya se llegó a MAX_ALERTAS_SNS_DIA: así nadie puede llenar
+    el correo de guardia (ni la factura) mandando tickets "críticos" en bucle.
+    """
+    if MAX_ALERTAS_SNS_DIA <= 0:
+        return False
+    hoy = datetime.now(timezone.utc).strftime("%Y%m%d")
+    tabla = _obtener_tabla_dynamodb(dynamodb_resource)
+    try:
+        tabla.update_item(
+            Key={"id": f"{PREFIJO_INTERNO}alertas-{hoy}"},
+            UpdateExpression="ADD enviadas :uno",
+            ConditionExpression="attribute_not_exists(enviadas) OR enviadas < :tope",
+            ExpressionAttributeValues={":uno": 1, ":tope": MAX_ALERTAS_SNS_DIA},
+        )
+        return True
+    except Exception as err:  # botocore ClientError, sin importar botocore aquí
+        codigo = getattr(err, "response", {}).get("Error", {}).get("Code")
+        if codigo == "ConditionalCheckFailedException":
+            return False
+        raise
+
+
+def _limpiar_asunto(texto: str) -> str:
+    """SNS rechaza asuntos con saltos de línea/caracteres de control o de 100+ caracteres."""
+    limpio = re.sub(r"[\x00-\x1f\x7f]+", " ", texto)
+    limpio = re.sub(r"\s{2,}", " ", limpio).strip()
+    return limpio[:99]
+
+
 def enviar_alerta_critica_sns(
     ticket: Dict[str, Any],
     sns_client: Optional[Any] = None,
+    dynamodb_resource: Optional[Any] = None,
 ) -> Tuple[bool, str]:
     """
     Publica un aviso inmediato en Amazon SNS para el técnico de guardia
@@ -206,6 +277,10 @@ def enviar_alerta_critica_sns(
         return (False, motivo)
 
     try:
+        if not _reservar_cupo_alerta(dynamodb_resource):
+            logger.warning("Tope diario de alertas SNS alcanzado; ticket %s sin correo", ticket["id"])
+            return (False, "tope-diario-alcanzado")
+
         if sns_client is None:
             import boto3
 
@@ -218,9 +293,9 @@ def enviar_alerta_critica_sns(
             else "Origen Prioridad: Evaluación directa de Amazon Bedrock"
         )
 
-        asunto = f"[CRÍTICO] TriageTI #{ticket['id']} - {ticket['categoria'].upper()}: {ticket['titulo_resumen']}"[
-            :100
-        ]
+        asunto = _limpiar_asunto(
+            f"[CRÍTICO] TriageTI #{ticket['id']} - {ticket['categoria'].upper()}: {ticket['titulo_resumen']}"
+        )
 
         pasos_txt = "\n".join(f"  {i+1}. {p}" for i, p in enumerate(ticket.get("pasos_tecnico", [])))
         cmds_txt = "\n".join(
@@ -271,8 +346,14 @@ def procesar_nuevo_ticket(
     dynamodb_resource: Optional[Any] = None,
     sns_client: Optional[Any] = None,
 ) -> Tuple[int, Dict[str, Any]]:
-    descripcion = str(payload.get("descripcion") or "").strip()
-    solicitante = str(payload.get("solicitante") or "Usuario Corporativo").strip()[:80]
+    descripcion_raw = payload.get("descripcion")
+    if descripcion_raw is not None and not isinstance(descripcion_raw, str):
+        return (400, {"error": "El campo 'descripcion' debe ser texto."})
+    descripcion = (descripcion_raw or "").strip()
+    solicitante_raw = payload.get("solicitante")
+    if not isinstance(solicitante_raw, str):
+        solicitante_raw = ""
+    solicitante = re.sub(r"[\x00-\x1f\x7f]+", " ", solicitante_raw).strip()[:80]
     if not solicitante:
         solicitante = "Usuario Corporativo"
 
@@ -342,7 +423,9 @@ def procesar_nuevo_ticket(
 
     # 3. Aviso por correo si es CRÍTICA (Amazon SNS)
     if prioridad_final == "critica":
-        enviada, detalle_sns = enviar_alerta_critica_sns(ticket, sns_client=sns_client)
+        enviada, detalle_sns = enviar_alerta_critica_sns(
+            ticket, sns_client=sns_client, dynamodb_resource=dynamodb_resource
+        )
         ticket["alerta_sns_enviada"] = enviada
         ticket["estado_alerta_sns"] = detalle_sns
 
@@ -374,18 +457,32 @@ def _extraer_metodo_y_ruta(event: Dict[str, Any]) -> Tuple[str, str]:
     """Soporta eventos de API Gateway REST API (v1) y HTTP API (v2)."""
     metodo = (
         event.get("httpMethod")
-        or event.get("requestContext", {}).get("http", {}).get("method")
+        or ((event.get("requestContext") or {}).get("http") or {}).get("method")
         or "GET"
     ).upper()
 
     ruta = event.get("path") or event.get("rawPath") or "/"
-    # Si API Gateway incluye el nombre del stage (ej. /prod/tickets), normalizamos desde /tickets o /rules
-    for prefijo in ("/tickets", "/rules", "/health"):
-        idx = ruta.find(prefijo)
-        if idx != -1:
-            ruta = ruta[idx:]
-            break
+    # HTTP API con stage con nombre (ej. /prod/tickets): se quita SOLO el stage.
+    # Antes se buscaba "/tickets" en cualquier parte y /loquesea/tickets funcionaba.
+    stage = str((event.get("requestContext") or {}).get("stage") or "")
+    if stage and stage != "$default" and (ruta == f"/{stage}" or ruta.startswith(f"/{stage}/")):
+        ruta = ruta[len(stage) + 1 :] or "/"
     return (metodo, ruta.rstrip("/") or "/")
+
+
+def _leer_cuerpo_objeto(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Devuelve el cuerpo como dict, o None si no es un objeto JSON (lista, número, null...)."""
+    cuerpo_raw = event.get("body") or "{}"
+    if event.get("isBase64Encoded") and isinstance(cuerpo_raw, str):
+        import base64
+
+        cuerpo_raw = base64.b64decode(cuerpo_raw).decode("utf-8")
+    payload = json.loads(cuerpo_raw) if isinstance(cuerpo_raw, str) else cuerpo_raw
+    return payload if isinstance(payload, dict) else None
+
+
+def _respuesta_cuerpo_invalido() -> Dict[str, Any]:
+    return _respuesta_http(400, {"error": "El cuerpo de la petición debe ser un objeto JSON."})
 
 
 def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]:
@@ -413,6 +510,11 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
         if metodo == "GET" and ruta == "/tickets":
             params = event.get("queryStringParameters") or {}
             estado = (params.get("estado") or "").lower().strip() or None
+            try:
+                limite = int(params.get("limite") or LIMITE_LISTADO_DEFECTO)
+            except ValueError:
+                limite = LIMITE_LISTADO_DEFECTO
+            limite = max(1, min(limite, LIMITE_LISTADO_MAX))
             tickets = listar_tickets(estado_filtro=estado)
             resumen = {
                 "total": len(tickets),
@@ -424,12 +526,16 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                 "abiertos": sum(1 for t in tickets if t.get("estado") == "abierto"),
                 "en_curso": sum(1 for t in tickets if t.get("estado") == "en curso"),
                 "resueltos": sum(1 for t in tickets if t.get("estado") == "resuelto"),
+                "mostrados": min(len(tickets), limite),
             }
-            return _respuesta_http(200, {"tickets": tickets, "resumen": resumen})
+            # Sin tope, con unos cientos de tickets largos la respuesta pasaba de los
+            # 6 MB que admite Lambda y la cola dejaba de cargar.
+            return _respuesta_http(200, {"tickets": tickets[:limite], "resumen": resumen})
 
         if metodo == "POST" and ruta == "/tickets":
-            cuerpo_raw = event.get("body") or "{}"
-            payload = json.loads(cuerpo_raw) if isinstance(cuerpo_raw, str) else cuerpo_raw
+            payload = _leer_cuerpo_objeto(event)
+            if payload is None:
+                return _respuesta_cuerpo_invalido()
             codigo, respuesta = procesar_nuevo_ticket(payload)
             return _respuesta_http(codigo, respuesta)
 
@@ -444,9 +550,11 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
 
         if metodo in ("PATCH", "PUT") and coincidencia:
             ticket_id = coincidencia.group(1)
-            cuerpo_raw = event.get("body") or "{}"
-            payload = json.loads(cuerpo_raw) if isinstance(cuerpo_raw, str) else cuerpo_raw
-            nuevo_estado = str(payload.get("estado") or "").lower().strip()
+            payload = _leer_cuerpo_objeto(event)
+            if payload is None:
+                return _respuesta_cuerpo_invalido()
+            estado_raw = payload.get("estado")
+            nuevo_estado = estado_raw.lower().strip() if isinstance(estado_raw, str) else ""
 
             if nuevo_estado not in ESTADOS_VALIDOS:
                 return _respuesta_http(
@@ -473,11 +581,12 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
 
         return _respuesta_http(404, {"error": f"Ruta no encontrada: {metodo} {ruta}"})
 
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError, binascii.Error):
         return _respuesta_http(400, {"error": "El cuerpo de la petición no es un JSON válido."})
     except Exception as exc:
         logger.exception("Error inesperado procesando %s %s", metodo, ruta)
         return _respuesta_http(
             500,
-            {"error": "Error interno procesando la solicitud.", "detalle": str(exc)},
+            # El detalle va solo a CloudWatch: no se enseña el error interno al cliente.
+            {"error": "Error interno procesando la solicitud."},
         )

@@ -30,7 +30,21 @@ os.environ.setdefault("USE_LOCAL_AI", "true")
 from lambda_function import lambda_handler  # noqa: E402
 
 
+MAX_CUERPO_BYTES = 64 * 1024
+
+
 class TriageLocalHandler(BaseHTTPRequestHandler):
+    # Si un cliente anuncia más bytes de los que manda, el hilo ya no se queda colgado para siempre.
+    timeout = 15
+
+    def _error_simple(self, codigo: int, mensaje: str) -> None:
+        cuerpo = ('{"error": "%s"}' % mensaje).encode("utf-8")
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
     def _es_ruta_api(self, ruta: str) -> bool:
         return (
             ruta in ("/health", "/rules", "/tickets")
@@ -44,8 +58,22 @@ class TriageLocalHandler(BaseHTTPRequestHandler):
         if ruta.startswith("/api/"):
             ruta = ruta[4:]
 
-        length = int(self.headers.get("Content-Length") or 0)
-        cuerpo = self.rfile.read(length).decode("utf-8") if length > 0 else ""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._error_simple(400, "Content-Length no valido")
+            return
+        if length < 0:
+            self._error_simple(400, "Content-Length no valido")
+            return
+        if length > MAX_CUERPO_BYTES:
+            self._error_simple(413, "Cuerpo demasiado grande")
+            return
+        try:
+            cuerpo = self.rfile.read(length).decode("utf-8") if length > 0 else ""
+        except UnicodeDecodeError:
+            self._error_simple(400, "El cuerpo no es UTF-8 valido")
+            return
 
         query_raw = parse_qs(parsed.query)
         query_params = {k: v[0] for k, v in query_raw.items() if v}
@@ -75,7 +103,9 @@ class TriageLocalHandler(BaseHTTPRequestHandler):
         rel_path = parsed.path.lstrip("/") or "index.html"
         archivo = (FRONTEND_DIR / rel_path).resolve()
 
-        if not str(archivo).startswith(str(FRONTEND_DIR.resolve())) or not archivo.is_file():
+        # is_relative_to compara carpetas, no texto: con startswith, /../frontend-expert/x
+        # pasaba porque "frontend-expert" empieza por "frontend".
+        if not archivo.is_relative_to(FRONTEND_DIR.resolve()) or not archivo.is_file():
             archivo = (FRONTEND_DIR / "index.html").resolve()
 
         if not archivo.is_file():

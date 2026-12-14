@@ -52,6 +52,11 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: prod
+      # Límite anti-abuso: sin esto cualquiera puede mandar miles de tickets
+      # (llamadas a Bedrock + correos SNS + crecer DynamoDB sin freno).
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 10
       CorsConfiguration:
         AllowOrigins:
           - "*"
@@ -79,6 +84,7 @@ Resources:
           SNS_TOPIC_ARN: !Ref CriticalAlertsTopic
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           CORS_ALLOW_ORIGIN: "*"
+          MAX_ALERTAS_SNS_DIA: "50"
       Policies:
         # Permisos minimos sobre la tabla DynamoDB especifica
         - Statement:

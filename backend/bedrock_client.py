@@ -60,6 +60,55 @@ Reglas importantes:
 """
 
 
+# Patrones de comandos destructivos o de "descarga y ejecuta". Un texto preparado
+# (inyección de prompt) puede hacer que el modelo los proponga, y la consola los
+# muestra con botón "Copiar" y los manda en el correo de guardia: se descartan.
+PATRONES_PELIGROSOS = [
+    r"\brm\s+(-\w*\s+)*-\w*[rf]",            # rm -rf, rm -r -f ...
+    r"--no-preserve-root",
+    r"\bmkfs(\.\w+)?\b",
+    r"\bdd\s+if=",
+    r"\bformat(-volume)?\s+[a-z]:",
+    r"\bremove-item\b.*-recurse",
+    r"\b(del|erase)\s+/[sq]",
+    r"\brd\s+/s",
+    r"\b(iex|invoke-expression)\b",
+    # "curl ... | python3 -m json.tool" es diagnóstico normal: solo se corta si se ejecuta lo descargado
+    r"\b(iwr|invoke-webrequest|curl|wget)\b.*\|\s*(iex|sh|bash|powershell|pwsh)\b",
+    r"\b(curl|wget)\b.*\|\s*python\d?\s*(-\s*)?$",
+    r"\bdownloadstring\b",
+    r"-enc(odedcommand)?\s+[a-z0-9+/=]{16,}",
+    r"\bset-mppreference\b.*-disable",
+    r"(?<!no )\b(desactiva|deshabilita|apaga)\w*\s+(el\s+)?(defender|antivirus|firewall|edr)\b",
+    r"\bchmod\s+(-r\s+)?777\s+/",
+    r":\(\)\s*\{\s*:\|:&\s*\};:",           # fork bomb
+]
+
+
+def es_texto_peligroso(texto: str) -> bool:
+    t = normalizar_texto(texto)
+    return any(re.search(p, t) for p in PATRONES_PELIGROSOS)
+
+
+def _texto(valor: Any, defecto: str, maximo: int = 600) -> str:
+    """Solo acepta texto; listas/objetos/números de la IA se cambian por el valor por defecto."""
+    if not isinstance(valor, str) or not valor.strip():
+        return defecto
+    return valor.strip()[:maximo]
+
+
+def _lista_textos(valor: Any, maximo_items: int) -> List[str]:
+    if not isinstance(valor, list):
+        return []
+    limpios = [v.strip()[:400] for v in valor if isinstance(v, str) and v.strip()]
+    return [v for v in limpios if not es_texto_peligroso(v)][:maximo_items]
+
+
+def _contiene(texto_norm: str, claves: List[str]) -> bool:
+    """Busca palabras COMPLETAS (antes "red" casaba con "credenciales" y "api" con "rapido")."""
+    return any(re.search(rf"\b{clave}\b", texto_norm) for clave in claves)
+
+
 def _extraer_json(texto: str) -> Dict[str, Any]:
     """Extrae y parsea el objeto JSON devuelto por el modelo aunque incluya bloques markdown."""
     limpio = texto.strip()
@@ -67,11 +116,14 @@ def _extraer_json(texto: str) -> Dict[str, Any]:
     limpio = re.sub(r"\s*```$", "", limpio)
 
     inicio = limpio.find("{")
-    fin = limpio.rfind("}")
-    if inicio != -1 and fin != -1 and fin > inicio:
-        limpio = limpio[inicio : fin + 1]
-
-    return json.loads(limpio)
+    if inicio == -1:
+        raise ValueError("la respuesta del modelo no contiene un objeto JSON")
+    # raw_decode lee el PRIMER objeto completo e ignora lo que venga detrás
+    # (antes, dos objetos seguidos rompían el parseo y se perdía la respuesta de la IA).
+    datos, _ = json.JSONDecoder().raw_decode(limpio[inicio:])
+    if not isinstance(datos, dict):
+        raise ValueError("la respuesta del modelo no es un objeto JSON")
+    return datos
 
 
 def _normalizar_comandos(comandos_raw: Any) -> List[Dict[str, str]]:
@@ -80,20 +132,18 @@ def _normalizar_comandos(comandos_raw: Any) -> List[Dict[str, str]]:
         return []
     resultado: List[Dict[str, str]] = []
     for item in comandos_raw[:4]:
-        if isinstance(item, dict) and item.get("comando"):
-            resultado.append(
-                {
-                    "descripcion": str(item.get("descripcion") or "Comando diagnóstico"),
-                    "comando": str(item["comando"]),
-                }
-            )
+        if isinstance(item, dict) and isinstance(item.get("comando"), str) and item["comando"].strip():
+            comando = item["comando"].strip()[:500]
+            descripcion = _texto(item.get("descripcion"), "Comando diagnóstico", 200)
         elif isinstance(item, str) and item.strip():
-            resultado.append(
-                {
-                    "descripcion": "Comando sugerido",
-                    "comando": item.strip(),
-                }
-            )
+            comando = item.strip()[:500]
+            descripcion = "Comando sugerido"
+        else:
+            continue
+        if es_texto_peligroso(comando) or es_texto_peligroso(descripcion):
+            logger.warning("Comando peligroso descartado de la respuesta de la IA: %r", comando[:120])
+            continue
+        resultado.append({"descripcion": descripcion, "comando": comando})
     return resultado
 
 
@@ -107,19 +157,20 @@ def _sanitizar_respuesta_ia(data: Dict[str, Any], descripcion_original: str, mod
     if prioridad_ia not in ORDEN_PRIORIDAD:
         prioridad_ia = "media"
 
-    titulo = str(data.get("titulo_resumen") or descripcion_original[:60]).strip()
+    titulo = _texto(data.get("titulo_resumen"), descripcion_original[:60])
+    titulo = re.sub(r"\s+", " ", titulo)  # sin saltos de línea (van al asunto del correo)
     if len(titulo) > 80:
         titulo = titulo[:77] + "..."
 
-    pasos_usuario = data.get("pasos_usuario")
-    if not isinstance(pasos_usuario, list) or not pasos_usuario:
+    pasos_usuario = _lista_textos(data.get("pasos_usuario"), 5)
+    if not pasos_usuario:
         pasos_usuario = [
             "Toma una captura de pantalla del mensaje o error exacto si aparece alguno.",
             "Evita realizar cambios adicionales mientras el equipo de soporte revisa tu caso.",
         ]
 
-    pasos_tecnico = data.get("pasos_tecnico")
-    if not isinstance(pasos_tecnico, list) or not pasos_tecnico:
+    pasos_tecnico = _lista_textos(data.get("pasos_tecnico"), 6)
+    if not pasos_tecnico:
         pasos_tecnico = [
             "Contactar al usuario y validar alcance del incidente.",
             "Revisar logs recientes del equipo o servicio afectado.",
@@ -138,18 +189,18 @@ def _sanitizar_respuesta_ia(data: Dict[str, Any], descripcion_original: str, mod
         "titulo_resumen": titulo,
         "categoria": categoria,
         "prioridad_ia": prioridad_ia,
-        "explicacion_prioridad": str(
-            data.get("explicacion_prioridad")
-            or "Prioridad asignada según el impacto operativo descrito en el ticket."
+        "explicacion_prioridad": _texto(
+            data.get("explicacion_prioridad"),
+            "Prioridad asignada según el impacto operativo descrito en el ticket.",
         ),
-        "mensaje_usuario": str(
-            data.get("mensaje_usuario")
-            or "Hemos recibido tu reporte y ya está clasificado para atención del equipo de TI."
+        "mensaje_usuario": _texto(
+            data.get("mensaje_usuario"),
+            "Hemos recibido tu reporte y ya está clasificado para atención del equipo de TI.",
         ),
-        "pasos_usuario": [str(p) for p in pasos_usuario[:5]],
-        "pasos_tecnico": [str(p) for p in pasos_tecnico[:6]],
+        "pasos_usuario": pasos_usuario,
+        "pasos_tecnico": pasos_tecnico,
         "comandos_sugeridos": comandos,
-        "tiempo_estimado": str(data.get("tiempo_estimado") or "20 - 40 min"),
+        "tiempo_estimado": _texto(data.get("tiempo_estimado"), "20 - 40 min", 40),
         "fuente_ia": "amazon-bedrock",
         "modelo_ia": modelo_id,
     }
@@ -162,7 +213,10 @@ def generar_diagnostico_respaldo(descripcion: str, motivo_fallback: str = "modo-
     """
     t = normalizar_texto(descripcion)
 
-    if any(k in t for k in ["ransomware", "cifrado", "encriptado", "bitcoin", "rescate"]):
+    # "cifrado" solo no basta: "el disco está cifrado con BitLocker" no es ransomware.
+    if _contiene(t, ["ransomware", "rescate", "ransom"]) or re.search(
+        r"\b(archivos?|ficheros?|documentos?|files?)\b.{0,40}\b(cifrados?|encriptados?|encrypted)\b", t
+    ):
         return {
             "titulo_resumen": "Posible infección de ransomware / cifrado de archivos",
             "categoria": "seguridad",
@@ -199,7 +253,7 @@ def generar_diagnostico_respaldo(descripcion: str, motivo_fallback: str = "modo-
             "modelo_ia": "motor-heuristico-local",
         }
 
-    if any(k in t for k in ["phishing", "enlace sospechoso", "correo falso", "correo raro", "link raro"]):
+    if _contiene(t, ["phishing", "enlace sospechoso", "correo falso", "correo raro", "link raro", "correo sospechoso"]):
         return {
             "titulo_resumen": "Reporte de correo sospechoso / posible phishing",
             "categoria": "seguridad",
@@ -231,8 +285,8 @@ def generar_diagnostico_respaldo(descripcion: str, motivo_fallback: str = "modo-
             "modelo_ia": "motor-heuristico-local",
         }
 
-    if any(k in t for k in ["internet", "wifi", "wi-fi", "red", "vpn", "conexion", "oficina"]):
-        es_masivo = any(k in t for k in ["toda la oficina", "nadie", "todos", "edificio", "general"])
+    if _contiene(t, ["internet", "wifi", "wi-fi", "red", "vpn", "conexion", "oficina"]):
+        es_masivo = _contiene(t, ["toda la oficina", "nadie", "todos", "edificio", "general"])
         return {
             "titulo_resumen": (
                 "Caída de conectividad de red en oficina"
@@ -276,7 +330,7 @@ def generar_diagnostico_respaldo(descripcion: str, motivo_fallback: str = "modo-
             "modelo_ia": "motor-heuristico-local",
         }
 
-    if any(k in t for k in ["cuenta", "contrasena", "clave", "bloquead", "sesion", "login", "mfa", "acceso"]):
+    if _contiene(t, ["cuenta", "contrasenas?", "claves?", "bloquead[oa]s?", "sesion", "login", "mfa", "acceso", "credenciales", "bitlocker"]):
         return {
             "titulo_resumen": "Problema de inicio de sesión o cuenta bloqueada",
             "categoria": "cuentas",
@@ -308,7 +362,7 @@ def generar_diagnostico_respaldo(descripcion: str, motivo_fallback: str = "modo-
             "modelo_ia": "motor-heuristico-local",
         }
 
-    if any(k in t for k in ["correo", "outlook", "email", "mail", "bandeja", "adjunto"]):
+    if _contiene(t, ["correos?", "outlook", "e-?mail", "mail", "bandeja", "adjuntos?"]):
         return {
             "titulo_resumen": "Incidencia con correo electrónico / cliente de correo",
             "categoria": "correo",
@@ -340,7 +394,7 @@ def generar_diagnostico_respaldo(descripcion: str, motivo_fallback: str = "modo-
             "modelo_ia": "motor-heuristico-local",
         }
 
-    if any(k in t for k in ["servidor", "base de datos", "produccion", "api", "ssl", "500", "502", "503"]):
+    if _contiene(t, ["servidor(es)?", "base de datos", "produccion", "api", "ssl", "error 50[0234]", "50[0234]"]):
         return {
             "titulo_resumen": "Fallo o degradación en servidor / servicio aplicativo",
             "categoria": "servidores",
