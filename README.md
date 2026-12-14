@@ -108,10 +108,21 @@ flowchart LR
 | `BEDROCK_MODEL_ID` | Recomendada | ID del modelo/perfil de inferencia (por defecto `us.amazon.nova-lite-v1:0`). |
 | `SES_FROM_EMAIL` | Recomendada | Correo verificado en Amazon SES para enviar confirmación con folio y cambios de estatus al usuario. |
 | `PORTAL_URL` | Opcional | URL pública del portal en Amplify incluida en los correos SES (por defecto `https://triageti-amwk85.amplify.app`). |
-| `ADMIN_TOKEN` | Opcional | Token secreto para exigir inicio de sesión en `/admin` y proteger endpoints administrativos. |
+| `ADMIN_TOKEN` | Recomendada (12+ caracteres) | Clave secreta para exigir inicio de sesión en `/admin` y proteger endpoints administrativos (`hmac.compare_digest`). |
 | `BEDROCK_GUARDRAIL_ID` | Opcional | ID de un Guardrail creado en Amazon Bedrock para anonimización PII y bloqueo de inyección. |
 | `BEDROCK_GUARDRAIL_VERSION` | Opcional | Versión publicada del Guardrail (por defecto `DRAFT`). |
-| `SNS_MAX_ALERTAS_DIA` | Opcional | Tope diario de alertas SNS para control de costos (por defecto `50`). |
+| `EMBEDDINGS_MODEL_ID` | Opcional | Modelo de embeddings para soluciones pasadas (por defecto `amazon.titan-embed-text-v2:0`). |
+| `MAX_ALERTAS_SNS_DIA` | Opcional | Tope diario de alertas SNS para control de costos y anti-abuso (por defecto `50`). |
+
+---
+
+## Seguridad Implementada (Defensa en Profundidad)
+
+- **Consola Admin aislada y autenticada:** `/admin` no está enlazada desde el portal público (`/`), exige `ADMIN_TOKEN` validado en tiempo constante (`hmac.compare_digest` en bytes), guarda la sesión solo en `sessionStorage` y nunca envía el token a rutas públicas.
+- **Datos públicos acotados:** `GET /tickets/por-correo` y `GET /tickets/{id}/estado` jamás devuelven `notas_tecnico`, `pasos_tecnico`, `comandos_sugeridos`, `embedding` ni `clave_autoservicio`.
+- **Autoservicio y encuesta con clave única por ticket:** `clave_autoservicio` (generada con `secrets.token_urlsafe`) solo se entrega al creador del ticket (ni siquiera viaja al panel admin), impide cerrar tickets críticos o incidentes masivos y exige escrituras condicionales atómicas en DynamoDB.
+- **Protección contra PII e Inyección de Prompt:** Amazon Bedrock Guardrails (más filtro local de respaldo) anonimiza contraseñas, tarjetas, llaves AWS (`AKIA`/`ASIA`) y datos personales antes de persistir o enviar correos, y bloquea ataques de *prompt injection* (`SEC-INYECCION-PROMPT`) sin pasarlos al LLM.
+- **Filtro de comandos peligrosos y endurecimiento HTTP:** descarta cualquier comando destructivo sugerido por el modelo (`rm -rf /`, `Remove-Item -Recurse`, `iwr | iex`, etc.), oculta trazas internas en respuestas `500`, aplica *throttling* en API Gateway + tope diario en SNS y añade `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` y `Cache-Control: no-store`.
 
 ---
 
@@ -127,7 +138,7 @@ TriageTI/
 │   ├── incidentes.py           # Detección y agrupación de incidentes masivos (3+ usuarios en 15 min)
 │   ├── nivel_pro.py            # Soluciones pasadas (Titan Embeddings), SLA vencido y métricas EMF
 │   ├── local_server.py         # Servidor local sin dependencias externas para desarrollo y pruebas
-│   └── tests/                  # 67 pruebas unitarias automatizadas (unittest)
+│   └── tests/                  # 99 pruebas unitarias automatizadas (unittest)
 ├── frontend/                   # SPA React 19 + TypeScript estricto + MUI v7 + TanStack + Vite
 │   ├── public/
 │   │   ├── config.js           # Configuración en runtime de URL de Amazon API Gateway
@@ -135,10 +146,9 @@ TriageTI/
 │   ├── scripts/
 │   │   └── prepare-static-routes.mjs  # Genera admin/index.html, admin/reporte/index.html y 404.html
 │   └── src/
-│       ├── components/         # SuspenseLoader, LoadingOverlay, AppErrorBoundary, CustomAppBar
+│       ├── components/         # SuspenseLoader, LoadingOverlay, AppErrorBoundary, AdminShellLayout y AdminAuthGate
 │       ├── features/
-│       │   ├── admin/          # AdminShellLayout (conexión resiliente) y AdminAuthGate
-│       │   ├── tickets/        # API, hooks TanStack Query en vivo, formulario con correo, seguimiento y consola
+│       │   ├── tickets/        # API, hooks TanStack Query en vivo, formulario con correo, seguimiento, encuesta y similares
 │       │   └── rules/          # Reporte ejecutivo, métricas, exportación CSV y catálogo de reglas
 │       ├── routes/             # TanStack Router: / (Portal Usuario), /admin (Tickets) y /admin/reporte (Reporte)
 │       ├── hooks/              # useMuiSnackbar, useAuth y store Zustand
@@ -158,7 +168,7 @@ TriageTI/
 No necesitas credenciales de AWS para ejecutar pruebas unitarias ni probar el flujo completo localmente (solo Python 3.10+ y Node.js 20+ si deseas recompilar el frontend):
 
 ```powershell
-# 1. Ejecutar las 67 pruebas unitarias automatizadas
+# 1. Ejecutar las 99 pruebas unitarias automatizadas
 python -m unittest discover -s backend/tests -v
 
 # 2. (Opcional) Compilar frontend y empaquetar ZIPs de AWS

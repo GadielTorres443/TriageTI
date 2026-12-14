@@ -143,6 +143,8 @@ def _respuesta_http(status_code: int, body: Any) -> Dict[str, Any]:
         "headers": {
             "Content-Type": "application/json; charset=utf-8",
             "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": os.environ.get("CORS_ALLOW_ORIGIN", "*"),
             "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Requested-With,X-Admin-Token",
