@@ -2,7 +2,8 @@
 
 Proyecto desarrollado para el **Hackathon AWS desde Cero** (Código Facilito + AWS).
 
-> **Enlace Demo en Línea (AWS Amplify):** `PENDIENTE_PEGAR_TU_URL_DE_AMPLIFY_AQUI`  
+> **Enlace Demo en Línea (AWS Amplify):** https://triageti-amwk85.amplify.app  
+> **Consola Admin en Línea:** https://triageti-amwk85.amplify.app/admin  
 > **Video de Presentación (≤ 5 min):** `PENDIENTE_PEGAR_ENLACE_DE_VIDEO_AQUI`
 
 ---
