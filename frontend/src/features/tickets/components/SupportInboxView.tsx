@@ -20,6 +20,7 @@ import { useAppStore } from '@/hooks/useAppStore';
 import type { TicketFilterTab } from '~types';
 import { filterTickets } from '../helpers/ticketHelpers';
 import { useSuspenseTicketsList } from '../hooks/useSuspenseTickets';
+import { useResolveMassIncident } from '../hooks/useTicketMutations';
 import { supportInboxStyles } from './SupportInboxView.styles';
 import { TicketDetailPanel } from './TicketDetailPanel';
 import { TicketQueueRow } from './TicketQueueRow';
@@ -76,6 +77,7 @@ export const SupportInboxView: React.FC<SupportInboxViewProps> = ({
     initialFilter = 'pendientes',
 }) => {
     const { data, refetch, isFetching } = useSuspenseTicketsList();
+    const resolveIncidentMutation = useResolveMassIncident();
     const liveRefreshEnabled = useAppStore((state) => state.liveRefreshEnabled);
     const toggleLiveRefresh = useAppStore((state) => state.toggleLiveRefresh);
     const [activeFilter, setActiveFilter] = useState<TicketFilterTab>(initialFilter);
@@ -138,6 +140,20 @@ export const SupportInboxView: React.FC<SupportInboxViewProps> = ({
     const handleBackToMobileList = useCallback((): void => {
         setMobileDetailOpen(false);
     }, []);
+
+    const handleJumpToIncident = useCallback((ticketId: string): void => {
+        setActiveFilter('pendientes');
+        setSearchTerm('');
+        setSelectedTicketId(ticketId);
+        setMobileDetailOpen(true);
+    }, []);
+
+    const handleResolveIncident = useCallback(
+        (incidenteId: string): void => {
+            resolveIncidentMutation.mutate({ incidenteId });
+        },
+        [resolveIncidentMutation],
+    );
 
     const activeMassIncidentTicket = useMemo(() => {
         return data.tickets.find(
@@ -227,14 +243,43 @@ export const SupportInboxView: React.FC<SupportInboxViewProps> = ({
                     variant='filled'
                     sx={{ borderRadius: 0, py: 0.5, px: { xs: 2, md: 3 } }}
                     action={
-                        <Button
-                            color='inherit'
-                            size='small'
-                            onClick={() => handleSelectTicket(activeMassIncidentTicket.id)}
-                            sx={{ fontWeight: 700 }}
-                        >
-                            Ver incidente
-                        </Button>
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                            <Button
+                                color='inherit'
+                                size='small'
+                                onClick={() =>
+                                    handleJumpToIncident(activeMassIncidentTicket.id)
+                                }
+                                sx={{ fontWeight: 700 }}
+                            >
+                                Ver incidente
+                            </Button>
+                            <Button
+                                color='inherit'
+                                variant='outlined'
+                                size='small'
+                                disabled={resolveIncidentMutation.isPending}
+                                onClick={() => {
+                                    if (activeMassIncidentTicket.incidente_masivo) {
+                                        handleResolveIncident(
+                                            activeMassIncidentTicket.incidente_masivo.id,
+                                        );
+                                    }
+                                }}
+                                sx={{
+                                    fontWeight: 700,
+                                    borderColor: 'rgba(255,255,255,0.6)',
+                                    '&:hover': {
+                                        borderColor: '#ffffff',
+                                        backgroundColor: 'rgba(255,255,255,0.14)',
+                                    },
+                                }}
+                            >
+                                {resolveIncidentMutation.isPending
+                                    ? 'Cerrando...'
+                                    : 'Resolver todos'}
+                            </Button>
+                        </Box>
                     }
                 >
                     <strong>

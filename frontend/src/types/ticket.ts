@@ -81,6 +81,7 @@ export interface Ticket {
     alerta_sns_enviada: boolean;
     estado_alerta_sns?: string;
     notas_tecnico?: string;
+    resuelto_por_usuario?: boolean;
     guardrail?: GuardrailInfo;
     incidente_masivo?: MassIncident;
 }
@@ -97,10 +98,11 @@ export interface PublicTicketStatus {
     explicacion_prioridad: string;
     mensaje_usuario: string;
     pasos_usuario: string[];
+    resuelto_por_usuario?: boolean;
     incidente_masivo?: {
         id: string;
         usuarios: number;
-        ventana_min: number;
+        tickets_count: number;
     } | null;
 }
 

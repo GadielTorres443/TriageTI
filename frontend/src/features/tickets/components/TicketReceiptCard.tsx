@@ -2,11 +2,28 @@
  * Respuesta inmediata y amigable para el usuario final tras enviar su solicitud.
  */
 import React, { useCallback, useState } from 'react';
-import { Box, Button, Checkbox, Paper, Typography } from '@mui/material';
+import {
+    Alert,
+    Box,
+    Button,
+    Checkbox,
+    IconButton,
+    Paper,
+    Tooltip,
+    Typography,
+} from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';
-import { AccessTimeRounded, AddRounded, CheckCircleRounded } from '@mui/icons-material';
+import {
+    AccessTimeRounded,
+    AddRounded,
+    CheckCircleRounded,
+    ContentCopyRounded,
+    TaskAltRounded,
+} from '@mui/icons-material';
 import { MONO_FONT_FAMILY } from '@/config/theme';
+import { useMuiSnackbar } from '@/hooks/useMuiSnackbar';
 import type { Ticket } from '~types';
+import { useSelfServiceResolve } from '../hooks/useTicketMutations';
 import {
     CategoryBadge,
     PRIORITY_PALETTE,
@@ -56,7 +73,12 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
     ticket,
     onReportAnother,
 }) => {
+    const { showInfo } = useMuiSnackbar();
+    const selfServiceMutation = useSelfServiceResolve();
     const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
+    const [selfResolved, setSelfResolved] = useState<boolean>(
+        ticket.estado === 'resuelto' || Boolean(ticket.resuelto_por_usuario),
+    );
 
     const handleToggleStep = useCallback((index: number): void => {
         setCheckedSteps((prev) => ({
@@ -64,6 +86,23 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
             [index]: !prev[index],
         }));
     }, []);
+
+    const handleCopyFolio = useCallback(async (): Promise<void> => {
+        try {
+            await navigator.clipboard.writeText(ticket.id);
+            showInfo(`Folio ${ticket.id} copiado`);
+        } catch {
+            // Ignorar si el navegador bloquea el portapapeles
+        }
+    }, [showInfo, ticket.id]);
+
+    const handleSelfServiceClose = useCallback((): void => {
+        selfServiceMutation.mutate(ticket.id, {
+            onSuccess: (): void => {
+                setSelfResolved(true);
+            },
+        });
+    }, [selfServiceMutation, ticket.id]);
 
     const prioColors = PRIORITY_PALETTE[ticket.prioridad] ?? PRIORITY_PALETTE.baja;
 
@@ -108,6 +147,18 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
                     >
                         <CheckCircleRounded sx={{ fontSize: 18, color: 'success.main' }} />
                         <span>Solicitud {ticket.id}</span>
+                        <Tooltip title='Copiar folio para seguimiento'>
+                            <IconButton
+                                size='small'
+                                onClick={() => {
+                                    void handleCopyFolio();
+                                }}
+                                aria-label='Copiar folio'
+                                sx={{ p: 0.35 }}
+                            >
+                                <ContentCopyRounded sx={{ fontSize: 14 }} />
+                            </IconButton>
+                        </Tooltip>
                     </Box>
 
                     <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
@@ -120,6 +171,20 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
             </Box>
 
             <Box sx={receiptStyles.body}>
+                {ticket.guardrail && ticket.guardrail.datos_ocultos.length > 0 && (
+                    <Alert severity='info' sx={{ borderRadius: 2 }}>
+                        Por tu seguridad ocultamos automáticamente datos sensibles (
+                        {ticket.guardrail.datos_ocultos.join(', ')}) antes de guardar tu solicitud.
+                    </Alert>
+                )}
+
+                {selfResolved && (
+                    <Alert severity='success' sx={{ borderRadius: 2 }}>
+                        <strong>¡Excelente!</strong> Tu solicitud quedó cerrada por autoservicio y
+                        liberamos el turno de soporte.
+                    </Alert>
+                )}
+
                 <Box>
                     <Typography sx={{ fontWeight: 700, fontSize: '0.92rem', mb: 0.5 }}>
                         Pasos que puedes probar ahora
@@ -218,13 +283,29 @@ export const TicketReceiptCard: React.FC<TicketReceiptCardProps> = ({
                     </span>
                 </Box>
 
-                <Button
-                    variant='contained'
-                    startIcon={<AddRounded fontSize='small' />}
-                    onClick={onReportAnother}
-                >
-                    Nueva solicitud
-                </Button>
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    {!selfResolved && (
+                        <Button
+                            variant='outlined'
+                            color='success'
+                            startIcon={<TaskAltRounded fontSize='small' />}
+                            disabled={selfServiceMutation.isPending}
+                            onClick={handleSelfServiceClose}
+                        >
+                            {selfServiceMutation.isPending
+                                ? 'Cerrando...'
+                                : '¡Me funcionó! Cerrar solicitud'}
+                        </Button>
+                    )}
+
+                    <Button
+                        variant='contained'
+                        startIcon={<AddRounded fontSize='small' />}
+                        onClick={onReportAnother}
+                    >
+                        Nueva solicitud
+                    </Button>
+                </Box>
             </Box>
         </Paper>
     );

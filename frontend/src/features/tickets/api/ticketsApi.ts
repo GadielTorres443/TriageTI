@@ -78,6 +78,34 @@ export const ticketsApi = {
     },
 
     /**
+     * Cierra el ticket automáticamente cuando los pasos de autoservicio resolvieron el problema
+     */
+    resolveBySelfService: async (
+        ticketId: string,
+    ): Promise<{ id: string; estado: TicketStatus; resuelto_por_usuario: boolean }> => {
+        const { data } = await apiClient.post<{
+            ticket: { id: string; estado: TicketStatus; resuelto_por_usuario: boolean };
+        }>(`/tickets/${encodeURIComponent(ticketId)}/autoservicio`, {});
+        return data.ticket;
+    },
+
+    /**
+     * Resuelve en bloque todos los tickets activos de un incidente masivo (Admin)
+     */
+    resolveMassIncident: async (
+        incidenteId: string,
+        notaResolucion?: string,
+    ): Promise<{ incidente_id: string; resueltos: number }> => {
+        const { data } = await apiClient.post<{
+            incidente_id: string;
+            resueltos: number;
+        }>(`/incidentes/${encodeURIComponent(incidenteId)}/resolver`, {
+            nota_resolucion: notaResolucion ?? '',
+        });
+        return data;
+    },
+
+    /**
      * Verifica la clave de administrador contra el backend
      */
     verifyAdminToken: async (token: string): Promise<boolean> => {

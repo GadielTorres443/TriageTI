@@ -192,6 +192,18 @@ Resources:
             ApiId: !Ref TriageHttpApi
             Path: /tickets/{id}/estado
             Method: GET
+        SelfServiceResolveTicket:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/{id}/autoservicio
+            Method: POST
+        ResolveMassIncident:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /incidentes/{id}/resolver
+            Method: POST
         VerifyAdminToken:
           Type: HttpApi
           Properties:

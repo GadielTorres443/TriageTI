@@ -40,6 +40,14 @@ export default defineConfig({
                 target: backendTarget,
                 changeOrigin: true,
             },
+            '/incidentes': {
+                target: backendTarget,
+                changeOrigin: true,
+            },
+            '/admin/verify': {
+                target: backendTarget,
+                changeOrigin: true,
+            },
             '/rules': {
                 target: backendTarget,
                 changeOrigin: true,

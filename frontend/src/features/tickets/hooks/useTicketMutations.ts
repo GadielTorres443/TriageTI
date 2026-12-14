@@ -155,3 +155,46 @@ export function useUpdateTicketNotes(): UseMutationResult<
         },
     });
 }
+
+export function useSelfServiceResolve(): UseMutationResult<
+    { id: string; estado: 'abierto' | 'en curso' | 'resuelto'; resuelto_por_usuario: boolean },
+    Error,
+    string
+> {
+    const queryClient = useQueryClient();
+    const { showSuccess, showError } = useMuiSnackbar();
+
+    return useMutation({
+        mutationFn: (ticketId: string) => ticketsApi.resolveBySelfService(ticketId),
+        onSuccess: (res): void => {
+            void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+            showSuccess(`Solicitud ${res.id} cerrada por autoservicio`);
+        },
+        onError: (error: Error): void => {
+            showError(error.message || 'No se pudo cerrar la solicitud');
+        },
+    });
+}
+
+export function useResolveMassIncident(): UseMutationResult<
+    { incidente_id: string; resueltos: number },
+    Error,
+    { incidenteId: string; notaResolucion?: string }
+> {
+    const queryClient = useQueryClient();
+    const { showSuccess, showError } = useMuiSnackbar();
+
+    return useMutation({
+        mutationFn: ({ incidenteId, notaResolucion }) =>
+            ticketsApi.resolveMassIncident(incidenteId, notaResolucion),
+        onSuccess: (res): void => {
+            void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+            showSuccess(
+                `Incidente ${res.incidente_id} cerrado (${res.resueltos} tickets resueltos)`,
+            );
+        },
+        onError: (error: Error): void => {
+            showError(error.message || 'No se pudo resolver el incidente masivo');
+        },
+    });
+}

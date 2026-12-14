@@ -119,6 +119,7 @@ export const AdminReportView: React.FC = () => {
     const metrics = useMemo(() => {
         const total = tickets.length;
         const triggeredCount = tickets.filter((t) => Boolean(t.regla_activada)).length;
+        const selfServiceCount = tickets.filter((t) => Boolean(t.resuelto_por_usuario)).length;
         const resolvedCount = resumen?.resueltos ?? 0;
         const resolutionRate = total > 0 ? Math.round((resolvedCount / total) * 100) : 0;
 
@@ -155,6 +156,7 @@ export const AdminReportView: React.FC = () => {
         return {
             total,
             triggeredCount,
+            selfServiceCount,
             resolvedCount,
             resolutionRate,
             byPriority,
@@ -276,7 +278,7 @@ export const AdminReportView: React.FC = () => {
                     <StatCard
                         label='Resueltos'
                         value={`${metrics.resolutionRate}%`}
-                        subtitle={`${metrics.resolvedCount} tickets cerrados`}
+                        subtitle={`${metrics.resolvedCount} cerrados · ${metrics.selfServiceCount} autoservicio`}
                         iconBg='#ecfdf5'
                         iconColor='#059669'
                         Icon={CheckCircleOutlineRounded}

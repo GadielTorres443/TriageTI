@@ -3,7 +3,7 @@
  * Barra lateral oscura Índigo-Slate separada por completo del Portal del Usuario.
  */
 import React, { Suspense, useCallback } from 'react';
-import { Box, Button, Typography } from '@mui/material';
+import { Box, Button, CircularProgress, Typography } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';
 import {
     BarChartRounded,
@@ -180,7 +180,7 @@ export const AdminShellLayout: React.FC = () => {
     const adminToken = useAppStore((state) => state.adminToken);
     const clearAdminToken = useAppStore((state) => state.clearAdminToken);
 
-    const { data: healthData } = useQuery<HealthResponse, Error>({
+    const { data: healthData, isPending: isHealthPending } = useQuery<HealthResponse, Error>({
         queryKey: ['health'],
         queryFn: async (): Promise<HealthResponse> => {
             const res = await apiClient.get<HealthResponse>('/health');
@@ -214,6 +214,22 @@ export const AdminShellLayout: React.FC = () => {
         queryClient.removeQueries({ queryKey: ['tickets'] });
         showInfo('Sesión de administrador cerrada');
     }, [clearAdminToken, queryClient, showInfo]);
+
+    if (isHealthPending && !adminToken) {
+        return (
+            <Box
+                sx={{
+                    minHeight: '100vh',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%)',
+                }}
+            >
+                <CircularProgress size={28} sx={{ color: '#818cf8' }} />
+            </Box>
+        );
+    }
 
     if (healthData?.admin_protegido && !adminToken) {
         return <AdminAuthGate />;

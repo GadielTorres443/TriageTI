@@ -28,7 +28,7 @@ import { MONO_FONT_FAMILY } from '@/config/theme';
 import { useMuiSnackbar } from '@/hooks/useMuiSnackbar';
 import { formatFullDateTime } from '@/lib/formatters';
 import type { Ticket, TicketStatus } from '~types';
-import { PRIORITY_LABELS, STATUS_LABELS } from '../helpers/ticketHelpers';
+import { calculateSlaStatus, PRIORITY_LABELS, STATUS_LABELS } from '../helpers/ticketHelpers';
 import {
     useUpdateTicketNotes,
     useUpdateTicketStatus,
@@ -115,6 +115,7 @@ export const TicketDetailPanel: React.FC<TicketDetailPanelProps> = ({
         });
     }, [navigate, ticket.id]);
 
+    const sla = calculateSlaStatus(ticket.creado_en, ticket.prioridad, ticket.estado);
     const rule = ticket.regla_activada;
     const ruleSummary = rule
         ? rule.modifico_prioridad
@@ -156,6 +157,52 @@ export const TicketDetailPanel: React.FC<TicketDetailPanelProps> = ({
                             {ticket.tiempo_estimado}
                         </Box>
                     </Typography>
+
+                    {sla.tone !== 'closed' && (
+                        <Box
+                            component='span'
+                            sx={{
+                                px: 0.9,
+                                py: 0.2,
+                                borderRadius: '999px',
+                                fontFamily: MONO_FONT_FAMILY,
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                backgroundColor:
+                                    sla.tone === 'breached'
+                                        ? '#fff1f2'
+                                        : sla.tone === 'warn'
+                                          ? '#fff7ed'
+                                          : '#ecfdf5',
+                                color:
+                                    sla.tone === 'breached'
+                                        ? '#be123c'
+                                        : sla.tone === 'warn'
+                                          ? '#c2410c'
+                                          : '#047857',
+                            }}
+                        >
+                            {sla.label}
+                        </Box>
+                    )}
+
+                    {ticket.resuelto_por_usuario && (
+                        <Box
+                            component='span'
+                            sx={{
+                                px: 0.9,
+                                py: 0.2,
+                                borderRadius: '999px',
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                backgroundColor: '#ecfdf5',
+                                color: '#047857',
+                                border: '1px solid #a7f3d0',
+                            }}
+                        >
+                            Autoservicio
+                        </Box>
+                    )}
 
                     {!hidePermalinkButton && (
                         <Tooltip title='Abrir ficha individual'>

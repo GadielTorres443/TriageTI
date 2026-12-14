@@ -7,6 +7,7 @@ import type { SxProps, Theme } from '@mui/material';
 import { MONO_FONT_FAMILY } from '@/config/theme';
 import { formatRelativeTime } from '@/lib/formatters';
 import type { Ticket } from '~types';
+import { calculateSlaStatus } from '../helpers/ticketHelpers';
 import {
     CategoryBadge,
     PRIORITY_PALETTE,
@@ -76,6 +77,13 @@ export const TicketQueueRow = React.memo<TicketQueueRowProps>(
         }, [onSelect, ticket.id]);
 
         const prioColors = PRIORITY_PALETTE[ticket.prioridad] ?? PRIORITY_PALETTE.baja;
+        const sla = calculateSlaStatus(ticket.creado_en, ticket.prioridad, ticket.estado);
+        const slaColor =
+            sla.tone === 'breached'
+                ? '#be123c'
+                : sla.tone === 'warn'
+                  ? '#c2410c'
+                  : '#047857';
 
         return (
             <Box
@@ -127,7 +135,23 @@ export const TicketQueueRow = React.memo<TicketQueueRowProps>(
                     <Typography component='span' sx={rowStyles.requester}>
                         {ticket.solicitante}
                     </Typography>
-                    <StatusIndicator status={ticket.estado} />
+                    <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                        {sla.tone !== 'closed' && (
+                            <Typography
+                                component='span'
+                                sx={{
+                                    fontFamily: MONO_FONT_FAMILY,
+                                    fontSize: '0.67rem',
+                                    fontWeight: 700,
+                                    color: slaColor,
+                                    whiteSpace: 'nowrap',
+                                }}
+                            >
+                                {sla.label}
+                            </Typography>
+                        )}
+                        <StatusIndicator status={ticket.estado} />
+                    </Box>
                 </Box>
             </Box>
         );

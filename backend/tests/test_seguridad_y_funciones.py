@@ -178,6 +178,81 @@ class TestSeguridadYFuncionesNuevas(unittest.TestCase):
             "Driver reinstalado correctamente",
         )
 
+    def test_autoservicio_cierra_ticket_sin_token_admin(self) -> None:
+        r_create = self.lf.lambda_handler(
+            {
+                "httpMethod": "POST",
+                "path": "/tickets",
+                "body": json.dumps(
+                    {
+                        "solicitante": "Lucía Mena",
+                        "descripcion": "No puedo abrir Outlook y me pide volver a iniciar sesión",
+                    }
+                ),
+            }
+        )
+        ticket_id = json.loads(r_create["body"])["ticket"]["id"]
+
+        r_auto = self.lf.lambda_handler(
+            {"httpMethod": "POST", "path": f"/tickets/{ticket_id}/autoservicio"}
+        )
+        self.assertEqual(r_auto["statusCode"], 200)
+        cuerpo = json.loads(r_auto["body"])["ticket"]
+        self.assertEqual(cuerpo["estado"], "resuelto")
+        self.assertTrue(cuerpo["resuelto_por_usuario"])
+
+        r_pub = self.lf.lambda_handler(
+            {"httpMethod": "GET", "path": f"/tickets/{ticket_id}/estado"}
+        )
+        self.assertTrue(json.loads(r_pub["body"])["ticket"]["resuelto_por_usuario"])
+
+    def test_resolucion_masiva_de_incidente_protegida(self) -> None:
+        headers_ok = {"X-Admin-Token": "clave-guardia-2026"}
+        incidente_id = None
+        for nombre in ("Usuario Uno", "Usuario Dos", "Usuario Tres"):
+            r = self.lf.lambda_handler(
+                {
+                    "httpMethod": "POST",
+                    "path": "/tickets",
+                    "body": json.dumps(
+                        {
+                            "solicitante": nombre,
+                            "descripcion": "No funciona el acceso a la VPN corporativa desde casa",
+                        }
+                    ),
+                }
+            )
+            self.assertEqual(r["statusCode"], 201)
+            inc = json.loads(r["body"])["ticket"].get("incidente_masivo")
+            if inc:
+                incidente_id = inc["id"]
+
+        self.assertIsNotNone(incidente_id)
+
+        # Sin token -> 401
+        r_401 = self.lf.lambda_handler(
+            {
+                "httpMethod": "POST",
+                "path": f"/incidentes/{incidente_id}/resolver",
+                "body": json.dumps({"nota_resolucion": "VPN restaurada"}),
+            }
+        )
+        self.assertEqual(r_401["statusCode"], 401)
+
+        # Con token -> resuelve los 3 tickets en bloque
+        r_ok = self.lf.lambda_handler(
+            {
+                "httpMethod": "POST",
+                "path": f"/incidentes/{incidente_id}/resolver",
+                "headers": headers_ok,
+                "body": json.dumps({"nota_resolucion": "Túnel VPN restaurado en firewall"}),
+            }
+        )
+        self.assertEqual(r_ok["statusCode"], 200)
+        res = json.loads(r_ok["body"])
+        self.assertEqual(res["resueltos"], 3)
+        self.assertTrue(all(t["estado"] == "resuelto" for t in res["tickets"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -230,6 +230,7 @@ def actualizar_ticket(
     ticket_id: str,
     nuevo_estado: Optional[str] = None,
     notas_tecnico: Optional[str] = None,
+    resuelto_por_usuario: Optional[bool] = None,
     dynamodb_resource: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     ahora = _ahora_iso()
@@ -245,6 +246,8 @@ def actualizar_ticket(
                         t["estado"] = nuevo_estado
                     if notas_tecnico is not None:
                         t["notas_tecnico"] = notas_tecnico
+                    if resuelto_por_usuario is not None:
+                        t["resuelto_por_usuario"] = resuelto_por_usuario
                     t["actualizado_en"] = ahora
                     _escribir_db_local(tickets)
                     return t
@@ -264,6 +267,9 @@ def actualizar_ticket(
     if notas_tecnico is not None:
         partes.append("notas_tecnico = :n")
         valores[":n"] = notas_tecnico
+    if resuelto_por_usuario is not None:
+        partes.append("resuelto_por_usuario = :rpu")
+        valores[":rpu"] = resuelto_por_usuario
 
     kwargs: Dict[str, Any] = {
         "Key": {"id": ticket_id},
@@ -282,6 +288,34 @@ def actualizar_ticket(
         if err.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
             return None
         raise
+
+
+def resolver_incidente_masivo(
+    incidente_id: str,
+    nota_resolucion: str = "",
+    dynamodb_resource: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Resuelve en bloque todos los tickets abiertos/en curso pertenecientes a un incidente masivo."""
+    tickets = listar_tickets(dynamodb_resource=dynamodb_resource)
+    afectados = [
+        t
+        for t in tickets
+        if isinstance(t.get("incidente_masivo"), dict)
+        and t["incidente_masivo"].get("id") == incidente_id
+        and t.get("estado") != "resuelto"
+    ]
+    resueltos: List[Dict[str, Any]] = []
+    nota = nota_resolucion.strip() or f"Resuelto en bloque al cerrar incidente masivo {incidente_id}."
+    for t in afectados:
+        actualizado = actualizar_ticket(
+            t["id"],
+            nuevo_estado="resuelto",
+            notas_tecnico=nota,
+            dynamodb_resource=dynamodb_resource,
+        )
+        if actualizado:
+            resueltos.append(actualizado)
+    return resueltos
 
 
 def actualizar_estado_ticket(
@@ -809,7 +843,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                 {
                     "id": inc.get("id"),
                     "usuarios": inc.get("usuarios"),
-                    "ventana_min": inc.get("ventana_min"),
+                    "tickets_count": len(inc.get("tickets") or []),
                 }
                 if isinstance(inc, dict)
                 else None
@@ -829,8 +863,86 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                         "explicacion_prioridad": encontrado.get("explicacion_prioridad"),
                         "mensaje_usuario": encontrado.get("mensaje_usuario"),
                         "pasos_usuario": encontrado.get("pasos_usuario") or [],
+                        "resuelto_por_usuario": bool(encontrado.get("resuelto_por_usuario")),
                         "incidente_masivo": inc_publico,
                     }
+                },
+            )
+
+        # POST /tickets/{id}/autoservicio — Permite al usuario cerrar su ticket si los pasos le funcionaron
+        coincidencia_auto = re.match(r"^/tickets/([A-Za-z0-9_-]+)/autoservicio$", ruta)
+        if metodo == "POST" and coincidencia_auto:
+            ticket_id = coincidencia_auto.group(1)
+            encontrado = obtener_ticket_por_id(ticket_id)
+            if not encontrado:
+                return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
+            nota_actual = str(encontrado.get("notas_tecnico") or "").strip()
+            nota_auto = (
+                nota_actual
+                if nota_actual
+                else "Cerrado automáticamente: el usuario confirmó que los pasos de autoservicio resolvieron el problema."
+            )
+            actualizado = actualizar_ticket(
+                ticket_id,
+                nuevo_estado="resuelto",
+                notas_tecnico=nota_auto,
+                resuelto_por_usuario=True,
+            )
+            if not actualizado:
+                return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
+            logger.info(
+                json.dumps(
+                    {
+                        "evento": "TICKET_RESUELTO_AUTOSERVICIO",
+                        "ticket_id": ticket_id,
+                    }
+                )
+            )
+            return _respuesta_http(
+                200,
+                {
+                    "ticket": {
+                        "id": actualizado.get("id"),
+                        "estado": actualizado.get("estado"),
+                        "resuelto_por_usuario": True,
+                        "actualizado_en": actualizado.get("actualizado_en"),
+                    }
+                },
+            )
+
+        # POST /incidentes/{id}/resolver — Resolución masiva en 1 clic (solo Admin)
+        coincidencia_inc = re.match(r"^/incidentes/([A-Za-z0-9_-]+)/resolver$", ruta)
+        if metodo == "POST" and coincidencia_inc:
+            if not _es_admin_autorizado(event):
+                return _respuesta_no_autorizado()
+            incidente_id = coincidencia_inc.group(1)
+            payload = _leer_cuerpo_objeto(event)
+            if payload is None:
+                return _respuesta_cuerpo_invalido()
+            nota_raw = payload.get("nota_resolucion") or ""
+            if not isinstance(nota_raw, str) or len(nota_raw) > 2000:
+                return _respuesta_http(400, {"error": "La nota de resolución es inválida."})
+            resueltos = resolver_incidente_masivo(incidente_id, nota_resolucion=nota_raw)
+            if not resueltos:
+                return _respuesta_http(
+                    404,
+                    {"error": f"No hay tickets activos para el incidente {incidente_id}."},
+                )
+            logger.info(
+                json.dumps(
+                    {
+                        "evento": "INCIDENTE_RESUELTO_EN_BLOQUE",
+                        "incidente_id": incidente_id,
+                        "cantidad": len(resueltos),
+                    }
+                )
+            )
+            return _respuesta_http(
+                200,
+                {
+                    "incidente_id": incidente_id,
+                    "resueltos": len(resueltos),
+                    "tickets": resueltos,
                 },
             )
 

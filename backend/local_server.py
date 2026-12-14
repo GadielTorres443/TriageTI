@@ -49,6 +49,7 @@ class TriageLocalHandler(BaseHTTPRequestHandler):
         return (
             ruta in ("/health", "/rules", "/tickets", "/admin/verify")
             or ruta.startswith("/tickets/")
+            or ruta.startswith("/incidentes/")
             or ruta.startswith("/api/")
         )
 

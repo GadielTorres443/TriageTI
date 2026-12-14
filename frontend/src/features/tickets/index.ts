@@ -10,6 +10,7 @@ export { TicketDetailPanel } from './components/TicketDetailPanel';
 export { TicketQueueRow } from './components/TicketQueueRow';
 export { TicketReceiptCard } from './components/TicketReceiptCard';
 export { TicketReportWorkspace } from './components/TicketReportWorkspace';
+export { TicketStatusLookup } from './components/TicketStatusLookup';
 
 export {
     useSuspenseTicket,
@@ -17,11 +18,15 @@ export {
 } from './hooks/useSuspenseTickets';
 export {
     useCreateTicket,
+    useResolveMassIncident,
+    useSelfServiceResolve,
+    useUpdateTicketNotes,
     useUpdateTicketStatus,
 } from './hooks/useTicketMutations';
 
 export { ticketsApi } from './api/ticketsApi';
 export {
+    calculateSlaStatus,
     CATEGORY_LABELS,
     filterTickets,
     PRIORITY_LABELS,
