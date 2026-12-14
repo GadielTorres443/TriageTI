@@ -216,6 +216,18 @@ class TestMetricasEmf(BaseLocal):
         for m in meta["Metrics"]:
             self.assertIn(m["Name"], linea)
 
+    def test_fuente_ia_contingencia_no_cuenta_como_bedrock(self):
+        os.environ["EMF_FORZAR"] = "1"
+        salida = io.StringIO()
+        try:
+            with redirect_stdout(salida):
+                self.np.metricas_alta({"fuente_ia": "heuristica-respaldo (contingencia-bedrock)"}, 10)
+                self.np.metricas_alta({"fuente_ia": "amazon-bedrock"}, 10)
+        finally:
+            os.environ.pop("EMF_FORZAR", None)
+        fuentes = [json.loads(l)["FuenteIA"] for l in salida.getvalue().strip().splitlines()]
+        self.assertEqual(fuentes, ["heuristica", "bedrock"])
+
     def test_fuera_de_lambda_no_imprime(self):
         salida = io.StringIO()
         with redirect_stdout(salida):

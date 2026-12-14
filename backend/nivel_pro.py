@@ -299,7 +299,7 @@ def metricas_alta(ticket: Dict[str, Any], latencia_ms: float) -> Optional[str]:
         {
             "Prioridad": ticket.get("prioridad"),
             "Categoria": ticket.get("categoria"),
-            "FuenteIA": "bedrock" if "bedrock" in str(ticket.get("fuente_ia", "")) else "heuristica",
+            "FuenteIA": "bedrock" if str(ticket.get("fuente_ia", "")) == "amazon-bedrock" else "heuristica",
         },
         [[], ["Prioridad"], ["Categoria"], ["FuenteIA"]],
     )

@@ -54,11 +54,20 @@ export const SatisfactionSurveyDialog: React.FC = () => {
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        const parsed = readSurveyFromHash();
-        if (parsed) {
-            setSurvey(parsed);
-            setUtil(parsed.util);
-        }
+        const load = (): void => {
+            const parsed = readSurveyFromHash();
+            if (parsed) {
+                setSurvey(parsed);
+                setUtil(parsed.util);
+                setComentario('');
+                setDone(false);
+                setError(null);
+            }
+        };
+        load();
+        // El enlace puede abrirse en una pestaña que ya tenía el portal: solo cambia el #.
+        window.addEventListener('hashchange', load);
+        return (): void => window.removeEventListener('hashchange', load);
     }, []);
 
     const handleClose = useCallback((): void => {

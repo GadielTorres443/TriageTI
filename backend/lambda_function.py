@@ -266,6 +266,7 @@ def actualizar_ticket(
     solo_si_autoservicio: bool = False,
     exigir_estado: Optional[str] = None,
     exigir_sin_atributo: Optional[str] = None,
+    quitar_campos: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Devuelve None si el ticket no existe o si no cumple la condición pedida.
 
@@ -307,6 +308,8 @@ def actualizar_ticket(
                     if resuelto_por_usuario is not None:
                         t["resuelto_por_usuario"] = resuelto_por_usuario
                     t.update(extra)
+                    for campo in quitar_campos or []:
+                        t.pop(campo, None)
                     t["actualizado_en"] = ahora
                     _escribir_db_local(tickets)
                     return t
@@ -334,6 +337,12 @@ def actualizar_ticket(
         valores[f":x{i}"] = valor
         partes.append(f"#x{i} = :x{i}")
 
+    expresion = "SET " + ", ".join(partes)
+    if quitar_campos:
+        for i, campo in enumerate(quitar_campos):
+            nombres[f"#q{i}"] = campo
+        expresion += " REMOVE " + ", ".join(f"#q{i}" for i in range(len(quitar_campos)))
+
     condicion = "attribute_exists(id)"
     if solo_si_activo:
         nombres["#estc"] = "estado"
@@ -352,7 +361,7 @@ def actualizar_ticket(
 
     kwargs: Dict[str, Any] = {
         "Key": {"id": ticket_id},
-        "UpdateExpression": "SET " + ", ".join(partes),
+        "UpdateExpression": expresion,
         "ConditionExpression": condicion,
         "ExpressionAttributeValues": valores,
         "ReturnValues": "ALL_NEW",
@@ -1104,22 +1113,38 @@ def revisar_sla(
     if escalados:
         asunto, cuerpo = nivel_pro.mensaje_sla(escalados, os.environ.get("PORTAL_URL", PORTAL_URL))
         topic_arn = os.environ.get("SNS_TOPIC_ARN", SNS_TOPIC_ARN).strip()
-        if not topic_arn or _usar_almacenamiento_local():
-            aviso = "simulado-local" if _usar_almacenamiento_local() else "sns-no-configurado"
-        elif not _reservar_cupo_alerta(dynamodb_resource):
-            aviso = "tope-diario-alcanzado"
+        if _usar_almacenamiento_local():
+            aviso = "simulado-local"
+        elif not topic_arn:
+            aviso = "sns-no-configurado"
         else:
             try:
-                if sns_client is None:
-                    import boto3
+                if not _reservar_cupo_alerta(dynamodb_resource):
+                    aviso = "tope-diario-alcanzado"
+                else:
+                    if sns_client is None:
+                        import boto3
 
-                    sns_client = boto3.client("sns", region_name=AWS_REGION)
-                sns_client.publish(TopicArn=topic_arn, Subject=_limpiar_asunto(asunto), Message=cuerpo)
-                aviso = "enviado"
+                        sns_client = boto3.client("sns", region_name=AWS_REGION)
+                    sns_client.publish(TopicArn=topic_arn, Subject=_limpiar_asunto(asunto), Message=cuerpo)
+                    aviso = "enviado"
             except Exception as exc:
                 logger.warning("No se pudo enviar el aviso de SLA: %s", exc)
                 aviso = "error"
-        nivel_pro.emitir_metricas({"SlaVencidos": (len(escalados), "Count")})
+        if aviso in ("sns-no-configurado", "tope-diario-alcanzado", "error"):
+            # Nadie recibió el aviso: se quita la marca para reintentarlo en la próxima pasada.
+            for t in escalados:
+                try:
+                    actualizar_ticket(
+                        t["id"],
+                        dynamodb_resource=dynamodb_resource,
+                        quitar_campos=["sla_escalado", "sla_escalado_en"],
+                    )
+                except Exception as exc:
+                    logger.warning("No se pudo deshacer la marca de SLA de %s: %s", t["id"], exc)
+            escalados = []
+        else:
+            nivel_pro.emitir_metricas({"SlaVencidos": (len(escalados), "Count")})
 
     logger.info(
         json.dumps(
