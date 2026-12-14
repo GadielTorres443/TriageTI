@@ -31,11 +31,23 @@ _VACIAS: Set[str] = {
     "solo", "tambien", "nadie", "alguien", "mucho", "muy", "poco", "bien", "mal", "nuevo",
     "nueva", "carga", "cargar", "abre", "abrir", "entrar", "conectar", "conecta", "conectarme",
     "persona", "usuario", "usuarios", "oficina", "piso", "area", "planta", "cayo", "caido", "caida",
+    "deja", "dejan", "dejar", "necesito", "necesita", "necesitamos", "acceso", "lento", "lenta",
+    "consigo", "logro", "intento", "intentar", "trabajar", "hacer", "estar", "tener", "parece",
+}
+
+# Siglas cortas que sí identifican el problema ("la VPN", "SAP no abre")
+_SIGLAS: Set[str] = {
+    "vpn", "red", "sap", "erp", "crm", "dns", "sso", "lan", "wan", "web", "sql", "api", "ftp", "mfa",
 }
 
 
 def palabras_clave(texto: str) -> Set[str]:
-    return {p for p in re.findall(r"[a-z0-9]{4,}", normalizar_texto(texto)) if p not in _VACIAS}
+    palabras = re.findall(r"[a-z0-9]{3,}", normalizar_texto(texto))
+    return {p for p in palabras if (len(p) >= 4 or p in _SIGLAS) and p not in _VACIAS}
+
+
+def _quien(ticket: Dict[str, Any]) -> str:
+    return str(ticket.get("solicitante", "")).strip().lower()
 
 
 def _parecidos(nuevo: Dict[str, Any], otro: Dict[str, Any], claves_nuevo: Set[str]) -> bool:
@@ -54,7 +66,7 @@ def detectar_incidente(
     """
     Devuelve el incidente si, contando el ticket nuevo, hay al menos UMBRAL usuarios
     distintos con reportes parecidos dentro de la ventana; si no, None.
-    {"id", "tickets": [...ids, incluido el nuevo], "usuarios": n, "nuevo": bool}
+    {"id", "tickets": [...ids, incluido el nuevo], "usuarios": n, "solicitantes": [...], "nuevo": bool}
     "nuevo" indica que el incidente se forma ahora (para avisar a guardia una sola vez).
     """
     umbral = int(os.environ.get("MASIVO_UMBRAL", "3"))
@@ -76,16 +88,25 @@ def detectar_incidente(
         and str(t.get("creado_en", "")) >= desde
         and _parecidos(nuevo, t, claves)
     ]
-    usuarios = {str(t.get("solicitante", "")).strip().lower() for t in similares}
-    usuarios.add(str(nuevo.get("solicitante", "")).strip().lower())
+    usuarios = {_quien(t) for t in similares}
+    usuarios.add(_quien(nuevo))
     if len(usuarios) < umbral:
         return None
 
     previos = [t["incidente_masivo"] for t in similares if isinstance(t.get("incidente_masivo"), dict)]
     if previos:
-        base = previos[0]
+        # Se suma al incidente ya abierto sin perder los tickets ni las personas que ya
+        # tenía, aunque algunos hayan salido de la ventana de tiempo.
+        base = max(previos, key=lambda i: len(i.get("tickets", [])))
         ids = list(dict.fromkeys(list(base.get("tickets", [])) + [t["id"] for t in similares] + [nuevo["id"]]))
-        return {"id": base["id"], "tickets": ids, "usuarios": len(usuarios), "nuevo": False}
+        todos = set(base.get("solicitantes", [])) | usuarios
+        return {
+            "id": base["id"],
+            "tickets": ids,
+            "usuarios": max(len(todos), int(base.get("usuarios", 0))),
+            "solicitantes": sorted(todos),
+            "nuevo": False,
+        }
 
     primero = min(similares, key=lambda t: str(t.get("creado_en", "")))
     ids = [t["id"] for t in sorted(similares, key=lambda t: str(t.get("creado_en", "")))] + [nuevo["id"]]
@@ -93,6 +114,7 @@ def detectar_incidente(
         "id": "INC-" + str(primero["id"]).split("-")[-1],
         "tickets": ids,
         "usuarios": len(usuarios),
+        "solicitantes": sorted(usuarios),
         "nuevo": True,
     }
 

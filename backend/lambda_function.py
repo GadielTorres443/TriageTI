@@ -230,40 +230,85 @@ def actualizar_estado_ticket(
 
 
 def unir_a_incidente(
-    ticket_id: str,
+    otro: Dict[str, Any],
     incidente: Dict[str, Any],
     dynamodb_resource: Optional[Any] = None,
 ) -> None:
-    """Marca un ticket anterior como parte del incidente y lo sube a CRÍTICA."""
+    """
+    Marca un ticket anterior como parte del incidente. Si no era CRÍTICO, lo sube y deja
+    la regla y la explicación del incidente (la consola explica por qué subió).
+    """
+    ticket_id = otro["id"]
     datos = {k: v for k, v in incidente.items() if k != "nuevo"}
     ahora = _ahora_iso()
+    regla = regla_incidente(incidente, str(otro.get("prioridad", "media")))
     if _usar_almacenamiento_local():
         with _CANDADO_DB_LOCAL:
             tickets = _leer_db_local()
             for t in tickets:
                 if t.get("id") == ticket_id:
                     t["incidente_masivo"] = datos
-                    t["prioridad"] = "critica"
-                    t["orden_prioridad"] = ORDEN_PRIORIDAD["critica"]
                     t["actualizado_en"] = ahora
+                    if t.get("prioridad") != "critica":
+                        t["prioridad"] = "critica"
+                        t["orden_prioridad"] = ORDEN_PRIORIDAD["critica"]
+                        t["regla_activada"] = regla
+                        t["explicacion_prioridad"] = regla["motivo"]
             _escribir_db_local(tickets)
         return
 
     tabla = _obtener_tabla_dynamodb(dynamodb_resource)
     try:
-        tabla.update_item(
-            Key={"id": ticket_id},
-            UpdateExpression="SET incidente_masivo = :i, prioridad = :p, orden_prioridad = :o, actualizado_en = :u",
-            ConditionExpression="attribute_exists(id)",
-            ExpressionAttributeValues={
-                ":i": datos,
-                ":p": "critica",
-                ":o": ORDEN_PRIORIDAD["critica"],
-                ":u": ahora,
-            },
-        )
+        try:
+            tabla.update_item(
+                Key={"id": ticket_id},
+                UpdateExpression=(
+                    "SET incidente_masivo = :i, prioridad = :p, orden_prioridad = :o, actualizado_en = :u, "
+                    "regla_activada = :r, explicacion_prioridad = :e"
+                ),
+                ConditionExpression="attribute_exists(id) AND prioridad <> :p",
+                ExpressionAttributeValues={
+                    ":i": datos,
+                    ":p": "critica",
+                    ":o": ORDEN_PRIORIDAD["critica"],
+                    ":u": ahora,
+                    ":r": regla,
+                    ":e": regla["motivo"],
+                },
+            )
+        except Exception as err:
+            if getattr(err, "response", {}).get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
+            # Ya era crítico (por otra regla): solo se anota el incidente, sin tocar su regla.
+            tabla.update_item(
+                Key={"id": ticket_id},
+                UpdateExpression="SET incidente_masivo = :i, actualizado_en = :u",
+                ConditionExpression="attribute_exists(id)",
+                ExpressionAttributeValues={":i": datos, ":u": ahora},
+            )
     except Exception as err:  # el ticket pudo borrarse; no debe tumbar el alta del nuevo
         logger.warning("No se pudo unir %s al incidente %s: %s", ticket_id, incidente.get("id"), err)
+
+
+def _reclamar_aviso_incidente(incidente_id: str, dynamodb_resource: Optional[Any] = None) -> bool:
+    """
+    Un incidente avisa UNA sola vez aunque dos reportes lleguen a la vez: el primero que
+    crea el ítem interno __inc-<id> en DynamoDB (escritura condicional) se queda el aviso.
+    """
+    if _usar_almacenamiento_local():
+        return True
+    tabla = _obtener_tabla_dynamodb(dynamodb_resource)
+    try:
+        tabla.put_item(
+            Item={"id": f"{PREFIJO_INTERNO}inc-{incidente_id}", "creado_en": _ahora_iso()},
+            ConditionExpression="attribute_not_exists(id)",
+        )
+        return True
+    except Exception as err:
+        if getattr(err, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return False
+        logger.warning("No se pudo reservar el aviso del incidente %s: %s", incidente_id, err)
+        return True  # ante la duda, mejor un correo de más que ninguno
 
 
 # ---------------------------------------------------------------------------
@@ -401,9 +446,11 @@ def aplicar_regla_inyeccion(resultado_reglas: Dict[str, Any], prioridad_ia: str)
     coincidentes = list(resultado.get("reglas_coincidentes", [])) + ["SEC-INYECCION-PROMPT"]
     resultado["reglas_coincidentes"] = coincidentes
     actual = resultado["prioridad_final"]
-    if ORDEN_PRIORIDAD[actual] >= ORDEN_PRIORIDAD["alta"]:
-        return resultado  # ya hay una regla igual o más fuerte
-    resultado["prioridad_final"] = "alta"
+    previa = resultado.get("regla_activada")
+    if previa and ORDEN_PRIORIDAD[previa["prioridad_minima"]] >= ORDEN_PRIORIDAD["alta"]:
+        return resultado  # ya hay una regla igual o más fuerte (p. ej. ransomware)
+    if ORDEN_PRIORIDAD[actual] < ORDEN_PRIORIDAD["alta"]:
+        resultado["prioridad_final"] = "alta"
     resultado["categoria_final"] = "seguridad"
     resultado["regla_activada"] = {
         "id": "SEC-INYECCION-PROMPT",
@@ -413,7 +460,7 @@ def aplicar_regla_inyeccion(resultado_reglas: Dict[str, Any], prioridad_ia: str)
             "El reporte intentaba dar órdenes al asistente de IA. No se envió al modelo y se "
             "garantiza prioridad mínima ALTA para que Seguridad lo revise."
         ),
-        "modifico_prioridad": True,
+        "modifico_prioridad": ORDEN_PRIORIDAD[actual] < ORDEN_PRIORIDAD["alta"],
         "prioridad_ia_original": prioridad_ia,
     }
     return resultado
@@ -523,10 +570,10 @@ def procesar_nuevo_ticket(
 
     # 2b. Incidente masivo: varios usuarios con el mismo problema en pocos minutos
     incidente = None
+    existentes: List[Dict[str, Any]] = []
     try:
-        incidente = detectar_incidente(
-            ticket, listar_tickets(dynamodb_resource=dynamodb_resource), texto_original=descripcion
-        )
+        existentes = listar_tickets(dynamodb_resource=dynamodb_resource)
+        incidente = detectar_incidente(ticket, existentes, texto_original=descripcion)
     except Exception as exc:  # la agrupación nunca debe impedir crear el ticket
         logger.warning("No se pudo evaluar la agrupación de incidentes: %s", exc)
     if incidente:
@@ -542,8 +589,12 @@ def procesar_nuevo_ticket(
         regla_activada = ticket["regla_activada"]
 
     # 3. Aviso por correo si es CRÍTICA (Amazon SNS). Un incidente masivo avisa una sola vez:
-    #    cuando se forma; los tickets que se suman después no mandan más correos.
-    if incidente and not incidente["nuevo"]:
+    #    cuando se forma; los tickets que se suman después no mandan más correos, salvo que
+    #    tengan su propia regla crítica (p. ej. "sin internet y además ransomware").
+    critico_solo_por_incidente = bool(incidente) and ticket["regla_activada"]["id"] == ID_REGLA_INCIDENTE
+    if critico_solo_por_incidente and (
+        not incidente["nuevo"] or not _reclamar_aviso_incidente(incidente["id"], dynamodb_resource)
+    ):
         ticket["estado_alerta_sns"] = f"agrupado-en-{incidente['id']}"
     elif prioridad_final == "critica":
         enviada, detalle_sns = enviar_alerta_critica_sns(
@@ -555,9 +606,10 @@ def procesar_nuevo_ticket(
     # 4. Guardar en cola (Amazon DynamoDB)
     guardar_ticket(ticket, dynamodb_resource=dynamodb_resource)
     if incidente:
+        por_id = {t.get("id"): t for t in existentes}
         for otro_id in incidente["tickets"]:
-            if otro_id != ticket_id:
-                unir_a_incidente(otro_id, incidente, dynamodb_resource=dynamodb_resource)
+            if otro_id != ticket_id and otro_id in por_id:
+                unir_a_incidente(por_id[otro_id], incidente, dynamodb_resource=dynamodb_resource)
 
     # 5. Log estructurado para Amazon CloudWatch
     logger.info(

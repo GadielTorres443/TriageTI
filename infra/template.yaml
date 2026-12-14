@@ -61,7 +61,7 @@ Resources:
   TriageGuardrail:
     Type: AWS::Bedrock::Guardrail
     Properties:
-      Name: TriageTI-Guardrail
+      Name: !Sub "${AWS::StackName}-guardrail"
       Description: Protección de los reportes de TriageTI (PII + prompt attack)
       BlockedInputMessaging: El reporte contiene instrucciones no permitidas para el asistente.
       BlockedOutputsMessaging: La respuesta del asistente fue bloqueada por seguridad.
@@ -83,7 +83,9 @@ Resources:
     Type: AWS::Bedrock::GuardrailVersion
     Properties:
       GuardrailIdentifier: !GetAtt TriageGuardrail.GuardrailId
-      Description: Version publicada para TriageTI
+      # Una versión es inmutable: al cambiar el guardrail cambia UpdatedAt, la descripción
+      # cambia y CloudFormation publica una versión nueva que la Lambda pasa a usar.
+      Description: !Sub "TriageTI - guardrail actualizado ${TriageGuardrail.UpdatedAt}"
 
   # 3. API Gateway HTTP API con CORS habilitado para AWS Amplify
   TriageHttpApi:

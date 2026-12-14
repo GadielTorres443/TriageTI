@@ -14,7 +14,7 @@ guardarlo), así que ocultar datos no les quita información para priorizar.
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rules_engine import normalizar_texto
 
@@ -22,21 +22,52 @@ logger = logging.getLogger(__name__)
 
 AWS_REGION = os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))
 
-# (tipo, patrón, grupo a ocultar). Mismos nombres de tipo que Bedrock Guardrails.
-_PATRONES_SENSIBLES: List[Tuple[str, "re.Pattern[str]", int]] = [
-    # "mi contraseña es Verano2024", "clave: abc#123", "pin 4821". Solo se oculta si el valor
-    # tiene un número o un símbolo: "puse mi contraseña corporativa" se queda como está.
+def _es_tarjeta(valor: str) -> bool:
+    """Número de tarjeta real: prefijo y longitud de una marca conocida + dígito de control (Luhn).
+    Así no se ocultan IMEI, fechas, teléfonos ni números de pedido."""
+    d = re.sub(r"\D", "", valor)
+    n = len(d)
+    marca = (
+        (d[0] == "4" and n in (13, 16, 19))  # Visa
+        or (n == 15 and d[:2] in ("34", "37"))  # American Express
+        or (n == 16 and (51 <= int(d[:2]) <= 55 or 2221 <= int(d[:4]) <= 2720))  # Mastercard
+        or (n == 16 and (d.startswith("6011") or d.startswith("65")))  # Discover
+        or (n == 16 and 3528 <= int(d[:4]) <= 3589)  # JCB
+    )
+    if not marca:
+        return False
+    suma = 0
+    for i, c in enumerate(reversed(d)):
+        x = int(c) * (2 if i % 2 else 1)
+        suma += x - 9 if x > 9 else x
+    return suma % 10 == 0
+
+
+def _es_clave_secreta(valor: str) -> bool:
+    """Clave secreta de AWS: 40 caracteres con mayúsculas, minúsculas y números."""
+    return bool(re.search(r"[A-Z]", valor) and re.search(r"[a-z]", valor) and re.search(r"\d", valor))
+
+
+# (tipo, patrón, grupo a ocultar, comprobación extra). Mismos nombres de tipo que Bedrock
+# Guardrails. El ORDEN importa: primero los formatos fijos, para que "la clave AKIA…" quede
+# como {AWS_ACCESS_KEY} y no como {PASSWORD}.
+_PATRONES_SENSIBLES: List[Tuple[str, "re.Pattern[str]", int, Optional[Callable[[str], bool]]]] = [
+    ("AWS_ACCESS_KEY", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"), 0, None),
+    ("AWS_SECRET_KEY", re.compile(r"(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])"), 0, _es_clave_secreta),
+    ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), 0, None),
+    ("CREDIT_DEBIT_CARD_NUMBER", re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), 0, _es_tarjeta),
+    # "mi contraseña es Verano.2024", "clave: abc#123", "pin 4821". Solo se oculta si el valor
+    # tiene un número o un símbolo ("puse mi contraseña corporativa" se queda igual). El valor
+    # no empieza por ¿ ¡ { (pregunta o dato ya oculto) y no se lleva el punto final de la frase.
     (
         "PASSWORD",
         re.compile(
             r"(?i)\b(contrase(?:ñ|n)a|clave|password|passwd|pin)\b(\s*(?:es|era|:|=)\s*|\s+)"
-            r"([^\s,.;]*[\d@#$%&*!?¡¿_\-][^\s,.;]*)"
+            r"((?=[^\s,;¿¡{}]*[\d@#$%&*!_\-])[^\s,;¿¡{}?]+?)(?=[.,;:)]?(?:\s|$))"
         ),
         3,
+        None,
     ),
-    ("AWS_ACCESS_KEY", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"), 0),
-    ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), 0),
-    ("CREDIT_DEBIT_CARD_NUMBER", re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), 0),
 ]
 
 
@@ -56,8 +87,10 @@ def enmascarar_local(texto: str) -> Dict[str, Any]:
     """Oculta datos sensibles con expresiones regulares y busca frases de inyección."""
     tipos: List[str] = []
     resultado = texto
-    for tipo, patron, grupo in _PATRONES_SENSIBLES:
-        def _sustituir(m: "re.Match[str]", tipo=tipo, grupo=grupo) -> str:
+    for tipo, patron, grupo, comprobar in _PATRONES_SENSIBLES:
+        def _sustituir(m: "re.Match[str]", tipo=tipo, grupo=grupo, comprobar=comprobar) -> str:
+            if comprobar is not None and not comprobar(m.group(grupo)):
+                return m.group(0)
             if grupo == 0:
                 return "{" + tipo + "}"
             return m.group(0)[: m.start(grupo) - m.start(0)] + "{" + tipo + "}"
@@ -121,14 +154,20 @@ def proteger_texto(texto: str, bedrock_client: Optional[Any] = None) -> Dict[str
     salidas = "".join(o.get("text", "") for o in respuesta.get("outputs", []) or [])
     if respuesta.get("action") == "GUARDRAIL_INTERVENED" and salidas and not ataque:
         texto_seguro = salidas
-    else:
+        locales = []
+    elif respuesta.get("action") == "GUARDRAIL_INTERVENED" and not ataque:
+        texto_seguro, locales = local["texto"], local["datos_ocultos"]
+    elif ataque:
         # Si hubo bloqueo, "outputs" trae el mensaje de bloqueo y no el reporte:
         # se guarda el reporte con el filtro local aplicado.
-        texto_seguro = local["texto"]
+        texto_seguro, locales = local["texto"], local["datos_ocultos"]
+    else:
+        texto_seguro, locales = texto, []
 
     # El filtro local se aplica también encima: cubre "mi clave es X" aunque Bedrock no lo vea.
+    # (Sobre lo que Bedrock ya ocultó no vuelve a contar: {PIN} no se convierte en PASSWORD.)
     extra = enmascarar_local(texto_seguro)
-    for tipo in local["datos_ocultos"] + extra["datos_ocultos"]:
+    for tipo in locales + extra["datos_ocultos"]:
         if tipo not in tipos:
             tipos.append(tipo)
     return {

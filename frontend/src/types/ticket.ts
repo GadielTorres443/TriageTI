@@ -50,6 +50,8 @@ export interface MassIncident {
     id: string;
     /** Tickets agrupados en el incidente */
     tickets: string[];
+    /** Personas que lo reportaron (para no perder la cuenta al sumar tickets) */
+    solicitantes?: string[];
     /** Usuarios distintos que reportaron el problema */
     usuarios: number;
 }
