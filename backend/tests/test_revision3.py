@@ -85,6 +85,40 @@ class TestRevision3(unittest.TestCase):
         )
         self.assertNotIn("clave_autoservicio", r["body"])
 
+    def test_clave_no_ascii_da_404_y_no_500(self):
+        t = self._crear("No puedo abrir Outlook, me pide iniciar sesion otra vez")
+        codigo, _ = self._call("POST", f"/tickets/{t['id']}/autoservicio", {"clave_autoservicio": "ñ"})
+        self.assertEqual(codigo, 404)
+
+    def test_token_admin_no_ascii_da_401_y_no_500(self):
+        codigo, _ = self._call("GET", "/tickets", headers={"X-Admin-Token": "contraseña"})
+        self.assertEqual(codigo, 401)
+
+    def test_autoservicio_atomico_si_se_vuelve_critico_entre_lectura_y_escritura(self):
+        t = self._crear("No puedo abrir Outlook, me pide iniciar sesion otra vez")
+        original = self.lf.obtener_ticket_por_id
+
+        def leer_y_cambiar(tid, *a, **k):
+            leido = original(tid, *a, **k)
+            datos = self.lf._leer_db_local()  # otro proceso lo une a un incidente masivo
+            for x in datos:
+                if x["id"] == tid:
+                    x["prioridad"] = "critica"
+                    x["incidente_masivo"] = {"id": "INC-X", "usuarios": 3, "tickets": [tid]}
+            self.lf._escribir_db_local(datos)
+            return leido
+
+        self.lf.obtener_ticket_por_id = leer_y_cambiar
+        try:
+            codigo, _ = self._call(
+                "POST", f"/tickets/{t['id']}/autoservicio", {"clave_autoservicio": t["clave_autoservicio"]}
+            )
+        finally:
+            self.lf.obtener_ticket_por_id = original
+        self.assertEqual(codigo, 409)
+        _, cuerpo = self._call("GET", f"/tickets/{t['id']}", headers=ADMIN)
+        self.assertNotEqual(cuerpo["ticket"]["estado"], "resuelto")
+
     # --- /admin/verify ---------------------------------------------------------
     def test_verify_sin_admin_token_configurado_no_acepta_claves(self):
         os.environ["ADMIN_TOKEN"] = ""
@@ -111,6 +145,46 @@ class TestRevision3(unittest.TestCase):
         notas = {t["id"]: t["notas_tecnico"] for t in cuerpo["tickets"]}
         self.assertIn("NOTA PREVIA", notas[primero])
         self.assertIn("Switch reiniciado", notas[primero])
+
+    def test_cierre_masivo_nota_contenida_en_la_previa_se_anade_igual(self):
+        t = None
+        inc = None
+        for nombre in ("Uno", "Dos", "Tres"):
+            t = self._crear("No hay internet en toda la oficina del piso 3, se cayo la red", nombre=nombre)
+            inc = (t.get("incidente_masivo") or {}).get("id") or inc
+        self._call("PATCH", f"/tickets/{t['id']}", {"notas_tecnico": "Reiniciado el switch pero sigue"}, ADMIN)
+        _, cuerpo = self._call("POST", f"/incidentes/{inc}/resolver", {"nota_resolucion": "Reiniciado"}, ADMIN)
+        nota = {x["id"]: x["notas_tecnico"] for x in cuerpo["tickets"]}[t["id"]]
+        self.assertTrue(nota.endswith("\n\nReiniciado"))
+
+    def test_cierre_masivo_respeta_limite_de_2000(self):
+        inc = None
+        for nombre in ("Uno", "Dos", "Tres"):
+            t = self._crear("No hay internet en toda la oficina del piso 3, se cayo la red", nombre=nombre)
+            inc = (t.get("incidente_masivo") or {}).get("id") or inc
+        self._call("PATCH", f"/tickets/{t['id']}", {"notas_tecnico": "x" * 1990}, ADMIN)
+        _, cuerpo = self._call("POST", f"/incidentes/{inc}/resolver", {"nota_resolucion": "Cerrado ok"}, ADMIN)
+        for x in cuerpo["tickets"]:
+            self.assertLessEqual(len(x["notas_tecnico"]), 2000)
+        self.assertTrue(cuerpo["tickets"][0]["notas_tecnico"].endswith("Cerrado ok"))
+
+    def test_cierre_masivo_dos_veces_no_repite_correos(self):
+        inc = None
+        for i, nombre in enumerate(("Uno", "Dos", "Tres")):
+            t = self._crear("No hay internet en toda la oficina del piso 3, se cayo la red",
+                            nombre=nombre, correo=f"u{i}@empresa.com")
+            inc = (t.get("incidente_masivo") or {}).get("id") or inc
+        llamadas = []
+        original = self.lf.enviar_correo_usuario_ses
+        self.lf.enviar_correo_usuario_ses = lambda tk, evento="creado", ses_client=None: (llamadas.append(tk["id"]), (True, "ok"))[1]
+        try:
+            c1, _ = self._call("POST", f"/incidentes/{inc}/resolver", {}, ADMIN)
+            c2, _ = self._call("POST", f"/incidentes/{inc}/resolver", {}, ADMIN)
+        finally:
+            self.lf.enviar_correo_usuario_ses = original
+        self.assertEqual(c1, 200)
+        self.assertEqual(c2, 404)
+        self.assertEqual(len(llamadas), len(set(llamadas)))
 
     # --- correo SES ----------------------------------------------------------------
     def test_correo_se_envia_despues_de_guardar(self):

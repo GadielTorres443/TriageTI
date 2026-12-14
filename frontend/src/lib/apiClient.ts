@@ -18,12 +18,13 @@ apiClient.interceptors.request.use((config) => {
     const token = useAppStore.getState().adminToken;
     // El token solo viaja a los endpoints de administración: nunca a los públicos
     // (alta, consulta por correo/folio, autoservicio, health, reglas).
-    const url = config.url ?? '';
+    // (/admin/verify tampoco: envía la clave nueva en el cuerpo y no debe mezclarse con la guardada).
+    const path = (config.url ?? '').split('?')[0].replace(/\/+$/, '') || '/';
+    const method = (config.method ?? 'get').toLowerCase();
     const esRutaAdmin =
-        (/^\/tickets(\/[^/]+)?$/.test(url) && !(url === '/tickets' && config.method === 'post')) ||
-        url.startsWith('/incidentes/') ||
-        url === '/admin/verify';
-    const esPublica = url.startsWith('/tickets/por-correo');
+        (/^\/tickets(\/[^/]+)?$/.test(path) && !(path === '/tickets' && method === 'post')) ||
+        path.startsWith('/incidentes/');
+    const esPublica = path.startsWith('/tickets/por-correo');
     if (token && esRutaAdmin && !esPublica) {
         const existingParams =
             typeof config.params === 'object' && config.params !== null

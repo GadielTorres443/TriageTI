@@ -80,6 +80,13 @@ def _ahora_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _comparar_secreto(recibido: Any, esperado: str) -> bool:
+    """compare_digest con bytes: con str no ASCII lanzaría TypeError (HTTP 500)."""
+    if not isinstance(recibido, str) or not esperado:
+        return False
+    return hmac.compare_digest(recibido.encode("utf-8"), esperado.encode("utf-8"))
+
+
 def _admin_protegido() -> bool:
     return bool(os.environ.get("ADMIN_TOKEN", "").strip())
 
@@ -108,7 +115,7 @@ def _es_admin_autorizado(event: Dict[str, Any], payload: Optional[Dict[str, Any]
         recibido = payload["admin_token"].strip()
     if not recibido:
         return False
-    return hmac.compare_digest(recibido, token_esperado)
+    return _comparar_secreto(recibido, token_esperado)
 
 
 def _respuesta_no_autorizado() -> Dict[str, Any]:
@@ -243,9 +250,26 @@ def actualizar_ticket(
     resuelto_por_usuario: Optional[bool] = None,
     dynamodb_resource: Optional[Any] = None,
     campos_extra: Optional[Dict[str, Any]] = None,
+    solo_si_activo: bool = False,
+    solo_si_autoservicio: bool = False,
 ) -> Optional[Dict[str, Any]]:
+    """Devuelve None si el ticket no existe o si no cumple la condición pedida.
+
+    solo_si_activo: solo actualiza si el ticket no está resuelto (atómico).
+    solo_si_autoservicio: además exige que no sea crítico ni de un incidente masivo.
+    """
     ahora = _ahora_iso()
     extra = dict(campos_extra or {})
+    solo_si_activo = solo_si_activo or solo_si_autoservicio
+
+    def _cumple(t: Dict[str, Any]) -> bool:
+        if solo_si_activo and t.get("estado") == "resuelto":
+            return False
+        if solo_si_autoservicio and (
+            t.get("prioridad") == "critica" or isinstance(t.get("incidente_masivo"), dict)
+        ):
+            return False
+        return True
 
     if ticket_id.startswith(PREFIJO_INTERNO):
         return None
@@ -254,6 +278,8 @@ def actualizar_ticket(
             tickets = _leer_db_local()
             for t in tickets:
                 if t.get("id") == ticket_id:
+                    if not _cumple(t):
+                        return None
                     if nuevo_estado is not None:
                         t["estado"] = nuevo_estado
                     if notas_tecnico is not None:
@@ -288,10 +314,19 @@ def actualizar_ticket(
         valores[f":x{i}"] = valor
         partes.append(f"#x{i} = :x{i}")
 
+    condicion = "attribute_exists(id)"
+    if solo_si_activo:
+        nombres["#estc"] = "estado"
+        valores[":resc"] = "resuelto"
+        condicion += " AND #estc <> :resc"
+    if solo_si_autoservicio:
+        valores[":critc"] = "critica"
+        condicion += " AND prioridad <> :critc AND attribute_not_exists(incidente_masivo)"
+
     kwargs: Dict[str, Any] = {
         "Key": {"id": ticket_id},
         "UpdateExpression": "SET " + ", ".join(partes),
-        "ConditionExpression": "attribute_exists(id)",
+        "ConditionExpression": condicion,
         "ExpressionAttributeValues": valores,
         "ReturnValues": "ALL_NEW",
     }
@@ -326,12 +361,15 @@ def resolver_incidente_masivo(
     for t in afectados:
         # Se AÑADE la nota de cierre: las notas que el técnico ya tenía en cada ticket se conservan.
         previa = str(t.get("notas_tecnico") or "").strip()
-        nota_final = f"{previa}\n\n{nota}" if previa and nota not in previa else (previa or nota)
+        nota_final = f"{previa}\n\n{nota}" if previa else nota
+        if len(nota_final) > 2000:  # mismo límite que el PATCH; se conserva lo más reciente
+            nota_final = "…" + nota_final[-1999:]
         actualizado = actualizar_ticket(
             t["id"],
             nuevo_estado="resuelto",
-            notas_tecnico=nota_final[:4000],
+            notas_tecnico=nota_final,
             dynamodb_resource=dynamodb_resource,
+            solo_si_activo=True,  # si otro técnico lo cerró a la vez, no se repite ni el cierre ni el correo
         )
         if actualizado:
             resueltos.append(actualizado)
@@ -1077,8 +1115,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             if (
                 not encontrado
                 or not clave_guardada
-                or not isinstance(clave_recibida, str)
-                or not hmac.compare_digest(clave_recibida, clave_guardada)
+                or not _comparar_secreto(clave_recibida, clave_guardada)
             ):
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
             if encontrado.get("estado") == "resuelto":
@@ -1104,9 +1141,12 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                 nuevo_estado="resuelto",
                 notas_tecnico=nota_auto,
                 resuelto_por_usuario=True,
+                solo_si_autoservicio=True,  # atómico: otro proceso pudo cerrarlo o volverlo crítico
             )
             if not actualizado:
-                return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
+                return _respuesta_http(
+                    409, {"error": "La solicitud ya no se puede cerrar por autoservicio."}
+                )
             logger.info(
                 json.dumps(
                     {
