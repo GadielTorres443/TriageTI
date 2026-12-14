@@ -208,3 +208,10 @@ Tienes dos caminos listos:
    - Abrir `/admin` en otra pestaña: mostrar la cola priorizada en tiempo real, copiar un comando técnico, agregar una nota interna y cambiar el estado de `Abierto` → `En curso` → `Resuelto`.
    - Volver al Portal de Usuario (`/`), buscar por correo en **Consultar estatus** y mostrar el progreso actualizado a `Resuelto` (y el correo de actualización de Amazon SES).
 5. **3:50 – 4:25 | Evidencia en AWS y Cierre:** Mostrar brevemente DynamoDB / un log JSON en CloudWatch y cerrar con el impacto del proyecto.
+
+---
+
+## Equipo / Colaboradores
+
+- **Gadiel Torres** — [@GadielTorres443](https://github.com/GadielTorres443)
+- **Vladimir Carpio Morales** — [@vladimircarpiomorales](https://github.com/vladimircarpiomorales) · `vladimir.carpio.morales@gmail.com`
