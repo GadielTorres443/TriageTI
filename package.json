@@ -3,6 +3,6 @@
     "private": true,
     "scripts": {
         "postinstall": "npm --prefix frontend install",
-        "build": "npm --prefix frontend run build"
+        "build": "npm --prefix frontend run build && node -e \"const fs=require('fs'); fs.rmSync('dist',{recursive:true,force:true}); fs.cpSync('frontend/dist','dist',{recursive:true});\""
     }
 }
