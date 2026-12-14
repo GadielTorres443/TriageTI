@@ -32,6 +32,7 @@ from guardrails import proteger_texto
 from incidentes import ID_REGLA as ID_REGLA_INCIDENTE
 from incidentes import detectar_incidente, regla_incidente
 from rules_engine import ORDEN_PRIORIDAD, evaluar_reglas, listar_catalogo_reglas
+import nivel_pro
 
 logger = logging.getLogger("TriageTI")
 logger.setLevel(logging.INFO)
@@ -90,9 +91,12 @@ def _comparar_secreto(recibido: Any, esperado: str) -> bool:
 def _sin_clave(ticket: Any) -> Any:
     """Copia del ticket sin clave_autoservicio: solo la recibe quien crea el ticket, ni siquiera el panel
     admin (si ADMIN_TOKEN faltara, la cola filtraría las claves de todos)."""
-    if isinstance(ticket, dict) and "clave_autoservicio" in ticket:
-        return {k: v for k, v in ticket.items() if k != "clave_autoservicio"}
+    if isinstance(ticket, dict):
+        return {k: v for k, v in ticket.items() if k not in _CAMPOS_INTERNOS}
     return ticket
+
+
+_CAMPOS_INTERNOS = {"clave_autoservicio", "embedding"}
 
 
 def _admin_protegido() -> bool:
@@ -260,11 +264,15 @@ def actualizar_ticket(
     campos_extra: Optional[Dict[str, Any]] = None,
     solo_si_activo: bool = False,
     solo_si_autoservicio: bool = False,
+    exigir_estado: Optional[str] = None,
+    exigir_sin_atributo: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Devuelve None si el ticket no existe o si no cumple la condición pedida.
 
     solo_si_activo: solo actualiza si el ticket no está resuelto (atómico).
     solo_si_autoservicio: además exige que no sea crítico ni de un incidente masivo.
+    exigir_estado: solo si el estado actual es ese (p. ej. "abierto").
+    exigir_sin_atributo: solo si el ticket aún no tiene ese campo (p. ej. "valoracion").
     """
     ahora = _ahora_iso()
     extra = dict(campos_extra or {})
@@ -276,6 +284,10 @@ def actualizar_ticket(
         if solo_si_autoservicio and (
             t.get("prioridad") == "critica" or isinstance(t.get("incidente_masivo"), dict)
         ):
+            return False
+        if exigir_estado is not None and t.get("estado") != exigir_estado:
+            return False
+        if exigir_sin_atributo and t.get(exigir_sin_atributo) is not None:
             return False
         return True
 
@@ -330,6 +342,13 @@ def actualizar_ticket(
     if solo_si_autoservicio:
         valores[":critc"] = "critica"
         condicion += " AND prioridad <> :critc AND attribute_not_exists(incidente_masivo)"
+    if exigir_estado is not None:
+        nombres["#este"] = "estado"
+        valores[":este"] = exigir_estado
+        condicion += " AND #este = :este"
+    if exigir_sin_atributo:
+        nombres["#sina"] = exigir_sin_atributo
+        condicion += " AND attribute_not_exists(#sina)"
 
     kwargs: Dict[str, Any] = {
         "Key": {"id": ticket_id},
@@ -381,6 +400,7 @@ def resolver_incidente_masivo(
         )
         if actualizado:
             resueltos.append(actualizado)
+            nivel_pro.metricas_resolucion(actualizado, "incidente-masivo")
             if actualizado.get("correo_solicitante"):
                 enviar_correo_usuario_ses(actualizado, evento="actualizado")
     return resueltos
@@ -644,6 +664,7 @@ def _serializar_ticket_publico(encontrado: Dict[str, Any]) -> Dict[str, Any]:
         "mensaje_usuario": encontrado.get("mensaje_usuario"),
         "pasos_usuario": encontrado.get("pasos_usuario") or [],
         "resuelto_por_usuario": bool(encontrado.get("resuelto_por_usuario")),
+        "valorado": isinstance(encontrado.get("valoracion"), dict),
         "incidente_masivo": inc_publico,
     }
 
@@ -681,6 +702,21 @@ def enviar_correo_usuario_ses(
         asunto = f"[TriageTI] Recibimos tu solicitud — Folio {folio}"[:100]
         intro = "Hemos registrado tu solicitud en Soporte TI y ya está asignada en nuestra cola."
 
+    # Encuesta de satisfacción: solo al resolverse, si el ticket tiene clave y aún no se valoró.
+    # El enlace lleva la clave en el fragmento (#): el navegador no lo envía a ningún servidor,
+    # y la página pide confirmar con un clic (los antivirus de correo abren los enlaces solos).
+    encuesta = (
+        evento == "actualizado"
+        and str(ticket.get("estado")) == "resuelto"
+        and bool(ticket.get("clave_autoservicio"))
+        and not ticket.get("valoracion")
+    )
+    base_encuesta = (
+        f"{portal.rstrip('/')}/#valorar={folio}&clave={ticket.get('clave_autoservicio', '')}"
+        if encuesta
+        else ""
+    )
+
     pasos = ticket.get("pasos_usuario") or []
     pasos_texto = "\n".join(f"  {i + 1}. {p}" for i, p in enumerate(pasos))
     pasos_html = "".join(f"<li style='margin-bottom:6px'>{html.escape(str(p))}</li>" for p in pasos)
@@ -696,6 +732,12 @@ def enviar_correo_usuario_ses(
         f"Tiempo estimado: {ticket.get('tiempo_estimado', 'Por confirmar')}\n\n"
         f"Pasos que puedes probar mientras te atendemos:\n{pasos_texto}\n\n"
         f"Puedes consultar el avance en cualquier momento ingresando tu correo en:\n{portal}\n"
+        + (
+            f"\n¿Te ayudamos? Valora la atención (1 clic):\n"
+            f"  Sí: {base_encuesta}&v=si\n  No: {base_encuesta}&v=no\n"
+            if encuesta
+            else ""
+        )
     )
 
     cuerpo_html = (
@@ -716,6 +758,15 @@ def enviar_correo_usuario_ses(
         + (
             f"<h3 style='font-size:14px;margin:16px 0 8px'>Pasos que puedes probar ahora:</h3><ol style='padding-left:20px;font-size:14px'>{pasos_html}</ol>"
             if pasos_html
+            else ""
+        )
+        + (
+            "<div style='margin:20px 0;padding:16px;border:1px solid #e2e8f0;border-radius:10px;text-align:center'>"
+            "<p style='margin:0 0 12px;font-weight:700'>¿Te ayudamos a resolverlo?</p>"
+            f"<a href='{html.escape(base_encuesta)}&amp;v=si' style='display:inline-block;margin:0 6px;padding:10px 18px;background:#16a34a;color:#fff;border-radius:8px;text-decoration:none;font-weight:700'>👍 Sí</a>"
+            f"<a href='{html.escape(base_encuesta)}&amp;v=no' style='display:inline-block;margin:0 6px;padding:10px 18px;background:#dc2626;color:#fff;border-radius:8px;text-decoration:none;font-weight:700'>👎 No</a>"
+            "</div>"
+            if encuesta
             else ""
         )
         + f"<p style='margin-top:20px;font-size:13px;color:#475569'>Consulta el estatus con tu correo en <a href='{html.escape(portal)}'>{html.escape(portal)}</a>.</p>"
@@ -782,6 +833,7 @@ def procesar_nuevo_ticket(
     sns_client: Optional[Any] = None,
     ses_client: Optional[Any] = None,
 ) -> Tuple[int, Dict[str, Any]]:
+    inicio_alta = time.perf_counter()
     descripcion_raw = payload.get("descripcion")
     if descripcion_raw is not None and not isinstance(descripcion_raw, str):
         return (400, {"error": "El campo 'descripcion' debe ser texto."})
@@ -926,6 +978,14 @@ def procesar_nuevo_ticket(
         ticket["alerta_sns_enviada"] = enviada
         ticket["estado_alerta_sns"] = detalle_sns
 
+    # 3c. Embedding del texto YA protegido por Guardrails (Bedrock Titan Text Embeddings V2):
+    #     sirve para encontrar tickets parecidos ya resueltos («soluciones pasadas»).
+    embedding = nivel_pro.calcular_embedding(
+        nivel_pro.texto_para_similitud(ticket), bedrock_client=None, region=AWS_REGION
+    )
+    if embedding:
+        ticket["embedding"] = embedding
+
     # 4. Guardar en cola (Amazon DynamoDB)
     guardar_ticket(ticket, dynamodb_resource=dynamodb_resource)
 
@@ -976,7 +1036,9 @@ def procesar_nuevo_ticket(
         )
     )
 
-    return (201, {"ticket": ticket})
+    nivel_pro.metricas_alta(ticket, (time.perf_counter() - inicio_alta) * 1000)
+    # El creador recibe su clave_autoservicio; el embedding no sale nunca de la API.
+    return (201, {"ticket": {k: v for k, v in ticket.items() if k != "embedding"}})
 
 
 def _extraer_metodo_y_ruta(event: Dict[str, Any]) -> Tuple[str, str]:
@@ -1011,8 +1073,138 @@ def _respuesta_cuerpo_invalido() -> Dict[str, Any]:
     return _respuesta_http(400, {"error": "El cuerpo de la petición debe ser un objeto JSON."})
 
 
+# ---------------------------------------------------------------------------
+# Nivel pro: SLA vencido (EventBridge Scheduler), valoración y resumen ampliado
+# ---------------------------------------------------------------------------
+def revisar_sla(
+    dynamodb_resource: Optional[Any] = None,
+    sns_client: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    La invoca Amazon EventBridge Scheduler cada 5 minutos. Marca como escalados los tickets
+    críticos/altos que siguen ABIERTOS fuera de SLA y manda UN aviso SNS con todos ellos.
+    La marca es atómica (solo si sigue abierto y sin escalar): dos ejecuciones a la vez no
+    duplican el aviso, y un ticket escalado no vuelve a avisar.
+    """
+    candidatos = nivel_pro.tickets_con_sla_vencido(listar_tickets(dynamodb_resource=dynamodb_resource))
+    escalados: List[Dict[str, Any]] = []
+    ahora = _ahora_iso()
+    for t in candidatos:
+        marcado = actualizar_ticket(
+            t["id"],
+            dynamodb_resource=dynamodb_resource,
+            campos_extra={"sla_escalado": True, "sla_escalado_en": ahora},
+            exigir_estado="abierto",
+            exigir_sin_atributo="sla_escalado",
+        )
+        if marcado:
+            escalados.append({**marcado, "_minutos_abierto": t["_minutos_abierto"]})
+
+    aviso = "sin-vencidos"
+    if escalados:
+        asunto, cuerpo = nivel_pro.mensaje_sla(escalados, os.environ.get("PORTAL_URL", PORTAL_URL))
+        topic_arn = os.environ.get("SNS_TOPIC_ARN", SNS_TOPIC_ARN).strip()
+        if not topic_arn or _usar_almacenamiento_local():
+            aviso = "simulado-local" if _usar_almacenamiento_local() else "sns-no-configurado"
+        elif not _reservar_cupo_alerta(dynamodb_resource):
+            aviso = "tope-diario-alcanzado"
+        else:
+            try:
+                if sns_client is None:
+                    import boto3
+
+                    sns_client = boto3.client("sns", region_name=AWS_REGION)
+                sns_client.publish(TopicArn=topic_arn, Subject=_limpiar_asunto(asunto), Message=cuerpo)
+                aviso = "enviado"
+            except Exception as exc:
+                logger.warning("No se pudo enviar el aviso de SLA: %s", exc)
+                aviso = "error"
+        nivel_pro.emitir_metricas({"SlaVencidos": (len(escalados), "Count")})
+
+    logger.info(
+        json.dumps(
+            {"evento": "REVISION_SLA", "escalados": [t["id"] for t in escalados], "aviso_sns": aviso}
+        )
+    )
+    return {"escalados": [t["id"] for t in escalados], "aviso_sns": aviso}
+
+
+def valorar_ticket(ticket_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Encuesta de satisfacción: un voto por ticket, solo resuelto y solo con la clave del creador."""
+    util = payload.get("util")
+    if not isinstance(util, bool):
+        return (400, {"error": "Indica si la atención te ayudó (util: true/false)."})
+    comentario_raw = payload.get("comentario") or ""
+    if not isinstance(comentario_raw, str):
+        return (400, {"error": "El comentario debe ser texto."})
+    comentario = re.sub(r"[\x00-\x1f\x7f]+", " ", comentario_raw).strip()[:500]
+
+    encontrado = obtener_ticket_por_id(ticket_id)
+    if not encontrado or not _comparar_secreto(
+        payload.get("clave"), str(encontrado.get("clave_autoservicio") or "")
+    ):
+        return (404, {"error": f"No se encontró el ticket {ticket_id}."})
+    if encontrado.get("estado") != "resuelto":
+        return (409, {"error": "Podrás valorar la atención cuando tu solicitud esté resuelta."})
+
+    valoracion = {"util": util, "comentario": comentario, "en": _ahora_iso()}
+    actualizado = actualizar_ticket(
+        ticket_id,
+        campos_extra={"valoracion": valoracion},
+        exigir_estado="resuelto",
+        exigir_sin_atributo="valoracion",
+    )
+    if not actualizado:
+        return (409, {"error": "Esta solicitud ya fue valorada. ¡Gracias!"})
+    nivel_pro.emitir_metricas(
+        {"ValoracionPositiva": (1 if util else 0, "Count"), "ValoracionNegativa": (0 if util else 1, "Count")}
+    )
+    logger.info(json.dumps({"evento": "TICKET_VALORADO", "ticket_id": ticket_id, "util": util}))
+    return (200, {"ok": True, "ticket_id": ticket_id, "util": util})
+
+
+def resumen_nivel_pro(tickets: List[Dict[str, Any]]) -> Dict[str, Any]:
+    valorados = [t["valoracion"] for t in tickets if isinstance(t.get("valoracion"), dict)]
+    positivas = sum(1 for v in valorados if v.get("util") is True)
+    comentarios = sorted(
+        (
+            {"ticket_id": t["id"], "util": t["valoracion"].get("util"), "comentario": t["valoracion"].get("comentario"), "en": t["valoracion"].get("en")}
+            for t in tickets
+            if isinstance(t.get("valoracion"), dict) and t["valoracion"].get("comentario")
+        ),
+        key=lambda c: str(c.get("en") or ""),
+        reverse=True,
+    )[:5]
+    return {
+        "satisfaccion": {
+            "valoraciones": len(valorados),
+            "positivas": positivas,
+            "negativas": len(valorados) - positivas,
+            "porcentaje": round(positivas * 100 / len(valorados)) if valorados else None,
+            "comentarios_recientes": comentarios,
+        },
+        "sla_escalados_activos": sum(
+            1 for t in tickets if t.get("sla_escalado") and t.get("estado") != "resuelto"
+        ),
+    }
+
+
+def _es_evento_programado(event: Dict[str, Any]) -> bool:
+    """EventBridge Scheduler manda {"accion": "revisar_sla"}; API Gateway nunca manda ese campo arriba."""
+    return (
+        isinstance(event, dict)
+        and event.get("accion") == "revisar_sla"
+        and "requestContext" not in event
+        and "httpMethod" not in event
+        and "routeKey" not in event
+    )
+
+
 def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]:
     """Punto de entrada oficial para AWS Lambda."""
+    if _es_evento_programado(event):
+        return revisar_sla()
+
     metodo, ruta = _extraer_metodo_y_ruta(event)
 
     if metodo == "OPTIONS":
@@ -1067,6 +1259,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                 "en_curso": sum(1 for t in tickets if t.get("estado") == "en curso"),
                 "resueltos": sum(1 for t in tickets if t.get("estado") == "resuelto"),
                 "mostrados": min(len(tickets), limite),
+                **resumen_nivel_pro(tickets),
             }
             # Sin tope, con unos cientos de tickets largos la respuesta pasaba de los
             # 6 MB que admite Lambda y la cola dejaba de cargar.
@@ -1108,6 +1301,35 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             if not encontrado:
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
             return _respuesta_http(200, {"ticket": _serializar_ticket_publico(encontrado)})
+
+        # GET /tickets/{id}/similares — Soluciones pasadas (solo Admin)
+        coincidencia_sim = re.match(r"^/tickets/([A-Za-z0-9_-]+)/similares$", ruta)
+        if metodo == "GET" and coincidencia_sim:
+            if not _es_admin_autorizado(event):
+                return _respuesta_no_autorizado()
+            ticket_id = coincidencia_sim.group(1)
+            todos = listar_tickets()
+            propio = next((t for t in todos if t.get("id") == ticket_id), None)
+            if not propio:
+                return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
+            similares = nivel_pro.buscar_soluciones_similares(propio, todos)
+            return _respuesta_http(
+                200,
+                {
+                    "ticket_id": ticket_id,
+                    "metodo": "bedrock-titan" if propio.get("embedding") else "palabras-clave",
+                    "similares": similares,
+                },
+            )
+
+        # POST /tickets/{id}/valoracion — Encuesta de satisfacción del usuario
+        coincidencia_val = re.match(r"^/tickets/([A-Za-z0-9_-]+)/valoracion$", ruta)
+        if metodo == "POST" and coincidencia_val:
+            payload_val = _leer_cuerpo_objeto(event)
+            if payload_val is None:
+                return _respuesta_cuerpo_invalido()
+            codigo, respuesta = valorar_ticket(coincidencia_val.group(1), payload_val)
+            return _respuesta_http(codigo, respuesta)
 
         # POST /tickets/{id}/autoservicio — Permite al usuario cerrar su ticket si los pasos le funcionaron
         coincidencia_auto = re.match(r"^/tickets/([A-Za-z0-9_-]+)/autoservicio$", ruta)
@@ -1155,6 +1377,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                 return _respuesta_http(
                     409, {"error": "La solicitud ya no se puede cerrar por autoservicio."}
                 )
+            nivel_pro.metricas_resolucion(actualizado, "autoservicio")
             logger.info(
                 json.dumps(
                     {
@@ -1280,6 +1503,8 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                 and actualizado.get("correo_solicitante")
             ):
                 enviar_correo_usuario_ses(actualizado, evento="actualizado")
+            if nuevo_estado == "resuelto" and estado_previo != "resuelto":
+                nivel_pro.metricas_resolucion(actualizado, "tecnico")
 
             logger.info(
                 json.dumps(

@@ -35,6 +35,7 @@ import {
 } from '../hooks/useTicketMutations';
 import { CategoryBadge, PriorityBadge, RuleCodeTag } from './PriorityBadge';
 import { detailPanelStyles } from './TicketDetailPanel.styles';
+import { SimilarSolutionsCard } from './SimilarSolutionsCard';
 
 const STATUS_OPTIONS: TicketStatus[] = ['abierto', 'en curso', 'resuelto'];
 
@@ -290,6 +291,32 @@ export const TicketDetailPanel: React.FC<TicketDetailPanelProps> = ({
                         {ticket.incidente_masivo.usuarios} usuarios reportaron un problema
                         parecido. Tickets agrupados: {ticket.incidente_masivo.tickets.join(', ')}.
                     </Alert>
+                )}
+                {ticket.sla_escalado && ticket.estado !== 'resuelto' && (
+                    <Alert severity='error' sx={{ mb: 2 }}>
+                        <strong>SLA vencido y escalado.</strong> Seguía abierto fuera de su SLA;
+                        Amazon EventBridge Scheduler avisó a guardia por SNS
+                        {ticket.sla_escalado_en
+                            ? ` (${formatFullDateTime(ticket.sla_escalado_en)})`
+                            : ''}
+                        .
+                    </Alert>
+                )}
+                {ticket.valoracion && (
+                    <Alert severity={ticket.valoracion.util ? 'success' : 'warning'} variant='outlined' sx={{ mb: 2 }}>
+                        <strong>
+                            Valoración del usuario: {ticket.valoracion.util ? '👍 le ayudamos' : '👎 no quedó satisfecho'}
+                        </strong>
+                        {ticket.valoracion.comentario ? ` — «${ticket.valoracion.comentario}»` : ''}
+                    </Alert>
+                )}
+                {ticket.estado !== 'resuelto' && (
+                    <SimilarSolutionsCard
+                        ticketId={ticket.id}
+                        onUseSolution={(text: string): void =>
+                            setNotesDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text).slice(0, 2000))
+                        }
+                    />
                 )}
                 {ticket.guardrail?.ataque_prompt && (
                     <Alert severity='warning' variant='outlined' sx={{ mb: 2 }}>

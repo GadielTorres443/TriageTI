@@ -7,6 +7,7 @@ import type {
     PublicTicketStatus,
     PublicTicketStatusResponse,
     PublicTicketsByEmailResponse,
+    SimilarSolutionsResponse,
     SingleTicketResponse,
     Ticket,
     TicketsListResponse,
@@ -118,6 +119,32 @@ export const ticketsApi = {
             nota_resolucion: notaResolucion ?? '',
         });
         return data;
+    },
+
+    /**
+     * Soluciones de tickets parecidos ya resueltos (Amazon Bedrock Titan Embeddings) (Admin)
+     */
+    getSimilarSolutions: async (ticketId: string): Promise<SimilarSolutionsResponse> => {
+        const { data } = await apiClient.get<SimilarSolutionsResponse>(
+            `/tickets/${encodeURIComponent(ticketId)}/similares`,
+        );
+        return data;
+    },
+
+    /**
+     * Encuesta de satisfacción: el usuario valora la atención con la clave de su correo
+     */
+    rateTicket: async (
+        ticketId: string,
+        clave: string,
+        util: boolean,
+        comentario: string,
+    ): Promise<void> => {
+        await apiClient.post(`/tickets/${encodeURIComponent(ticketId)}/valoracion`, {
+            clave,
+            util,
+            comentario,
+        });
     },
 
     /**

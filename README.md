@@ -29,6 +29,10 @@ En las mesas de ayuda de TI, los usuarios reportan incidentes con sus propias pa
 5. **Confirma por correo (Amazon SES) y da autoservicio inmediato:** al registrar un ticket con su correo, el usuario recibe confirmación con su folio, prioridad y pasos seguros; si los pasos lo resuelven, puede cerrar su propio ticket en 1 clic.
 6. **Seguimiento en vivo por correo o folio:** desde el portal de usuario (`/`), cualquier persona puede ingresar su **correo electrónico** o **folio** para ver el avance en tiempo real (`Abierto` → `En curso` → `Resuelto`) sin exponer notas internas ni comandos técnicos.
 7. **Consola Admin separada y en tiempo real (`/admin` y `/admin/reporte`):** pestaña independiente (sin enlaces visibles desde el portal de usuario), sincronización automática en vivo, protección opcional con `ADMIN_TOKEN`, cambio de estado con notificación por correo al usuario vía **Amazon SES**, notas internas, SLA ITIL en vivo, comandos técnicos filtrados contra instrucciones destructivas, alerta a guardia por **Amazon SNS** y exportación a CSV.
+8. **Soluciones pasadas con IA (Amazon Bedrock Titan Text Embeddings V2):** cada ticket se convierte en un vector; al abrir uno nuevo, el técnico ve los 3 tickets **ya resueltos** más parecidos, con la nota que los resolvió y un botón «Usar en mis notas». Si Bedrock no responde, compara por palabras clave.
+9. **SLA que se vigila solo (Amazon EventBridge Scheduler):** cada 5 minutos revisa los tickets críticos (15 min) y altos (60 min) que siguen **abiertos** fuera de SLA y manda **un solo** aviso SNS a guardia con todos ellos; el ticket queda marcado `ESCALADO` en la cola.
+10. **Encuesta de satisfacción (Amazon SES):** el correo de cierre trae 👍/👎; el usuario confirma en el portal (un voto por ticket, protegido con su clave) y el Reporte muestra el % de satisfacción y los últimos comentarios.
+11. **Panel de Amazon CloudWatch:** métricas propias con *Embedded Metric Format* (tickets por prioridad y categoría, Bedrock vs. heurística, latencia p50/p90, tiempo de resolución, SLA vencidos, satisfacción) en un dashboard creado por el template.
 
 ### ¿Qué la hace distinta?
 
@@ -50,7 +54,9 @@ flowchart LR
     LAM -->|3. Cola, notas y estados| DDB[("Amazon DynamoDB<br/>TriageTI-Tickets")]
     LAM -->|4. Alerta si CRÍTICO| SNS["Amazon SNS<br/>Correo a Guardia TI"]
     LAM -->|5. Folio y cambios de<br/>estatus al usuario| SES["Amazon SES<br/>Correo al Solicitante"]
-    LAM -->|6. Auditoría JSON| CW["Amazon CloudWatch<br/>Logs"]
+    LAM -->|6. Auditoría JSON y métricas EMF| CW["Amazon CloudWatch<br/>Logs + Dashboard"]
+    LAM -->|7. Soluciones pasadas| EMB["Amazon Bedrock<br/>Titan Text Embeddings V2"]
+    SCH["Amazon EventBridge<br/>Scheduler (cada 5 min)"] -->|Revisión de SLA| LAM
     IAM["AWS IAM<br/>Permisos Mínimos"] -.-> LAM
 ```
 
@@ -66,7 +72,9 @@ flowchart LR
 | **Amazon DynamoDB** | Almacenamiento NoSQL serverless (`PAY_PER_REQUEST`) de tickets, correos, notas del técnico, incidentes masivos, trazabilidad de reglas y estados (`abierto`, `en curso`, `resuelto`). |
 | **Amazon SNS** | Envío instantáneo de alerta por correo al técnico de guardia cuando un ticket alcanza prioridad `crítica` (con control anti-duplicados en incidentes masivos y tope diario configurable). |
 | **Amazon SES** | Envío de correos transaccionales HTML/texto al solicitante con su folio e información al crear el ticket, y actualización automática cuando el técnico cambia el estatus hasta quedar `resuelto`. |
-| **Amazon CloudWatch** | Registro estructurado en JSON de cada ticket creado, regla activada, detección de guardrail, resolución por autoservicio o incidente masivo y transición de estado. |
+| **Amazon Bedrock (Titan Text Embeddings V2)** | Vector de 256 dimensiones de cada ticket (ya anonimizado por Guardrails) para encontrar tickets parecidos ya resueltos y reutilizar su solución. |
+| **Amazon EventBridge Scheduler** | Invoca la Lambda cada 5 minutos para escalar por SNS los tickets críticos/altos abiertos fuera de SLA (marca atómica: un aviso por ticket). |
+| **Amazon CloudWatch** | Dashboard `TriageTI` con métricas propias (*Embedded Metric Format*, sin permisos extra) y registro estructurado en JSON de cada ticket creado, regla activada, detección de guardrail, resolución por autoservicio o incidente masivo y transición de estado. |
 | **AWS IAM** | Política de **privilegios mínimos** limitada estrictamente a `PutItem/GetItem/Scan/UpdateItem` en la tabla DynamoDB, `Publish` en el tópico SNS, `SendEmail` en SES e `InvokeModel`/`ApplyGuardrail` en Bedrock. |
 
 ---
@@ -85,6 +93,8 @@ flowchart LR
 | `GET` | `/tickets` | Admin | Lista la cola priorizada (`?estado=...&limite=...`) y el resumen de métricas en vivo. |
 | `GET` | `/tickets/{id}` | Admin | Detalle completo de un ticket (comandos técnicos, explicación de regla, notas, guardrail). |
 | `PATCH` / `PUT` | `/tickets/{id}` | Admin | Actualiza `estado` (`abierto`, `en curso`, `resuelto`) y/o `notas_tecnico`; si cambia el estado y el ticket tiene correo, notifica vía **Amazon SES**. |
+| `GET` | `/tickets/{id}/similares` | Admin | Hasta 3 tickets resueltos parecidos (Titan Embeddings o palabras clave) con la solución que se aplicó. |
+| `POST` | `/tickets/{id}/valoracion` | Creador del ticket | Encuesta de satisfacción: `{clave, util, comentario}`; un voto por ticket y solo si está resuelto. |
 | `POST` | `/incidentes/{id}/resolver` | Admin | Resuelve en bloque todos los tickets activos de un incidente masivo con una nota común. |
 
 ---
@@ -115,6 +125,7 @@ TriageTI/
 │   ├── bedrock_client.py       # Integración con Amazon Bedrock (converse API) + filtro de comandos + fallback
 │   ├── guardrails.py           # Amazon Bedrock Guardrails (PII / prompt injection) + filtro local
 │   ├── incidentes.py           # Detección y agrupación de incidentes masivos (3+ usuarios en 15 min)
+│   ├── nivel_pro.py            # Soluciones pasadas (Titan Embeddings), SLA vencido y métricas EMF
 │   ├── local_server.py         # Servidor local sin dependencias externas para desarrollo y pruebas
 │   └── tests/                  # 67 pruebas unitarias automatizadas (unittest)
 ├── frontend/                   # SPA React 19 + TypeScript estricto + MUI v7 + TanStack + Vite

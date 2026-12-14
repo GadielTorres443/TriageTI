@@ -31,7 +31,8 @@ Compress-Archive -Path @(
     (Join-Path $Root "backend\rules_engine.py"),
     (Join-Path $Root "backend\bedrock_client.py"),
     (Join-Path $Root "backend\guardrails.py"),
-    (Join-Path $Root "backend\incidentes.py")
+    (Join-Path $Root "backend\incidentes.py"),
+    (Join-Path $Root "backend\nivel_pro.py")
 ) -DestinationPath $LambdaZip -Force
 
 Compress-Archive -Path (Join-Path $FrontendBuildDir "*") -DestinationPath $AmplifyZip -Force

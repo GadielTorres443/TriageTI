@@ -23,6 +23,7 @@ apiClient.interceptors.request.use((config) => {
     const method = (config.method ?? 'get').toLowerCase();
     const esRutaAdmin =
         (/^\/tickets(\/[^/]+)?$/.test(path) && !(path === '/tickets' && method === 'post')) ||
+        /^\/tickets\/[^/]+\/similares$/.test(path) ||
         path.startsWith('/incidentes/');
     const esPublica = path.startsWith('/tickets/por-correo');
     if (token && esRutaAdmin && !esPublica) {

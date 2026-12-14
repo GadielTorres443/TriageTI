@@ -64,7 +64,7 @@ Abre una terminal PowerShell en la carpeta `TriageTI` y ejecuta:
 ```
 
 Esto compila el frontend (incluyendo las rutas estáticas `/admin` y `/admin/reporte`) y crea dos archivos listos en `dist/`:
-- `dist\lambda_backend.zip` (contiene `lambda_function.py`, `rules_engine.py`, `bedrock_client.py`, `guardrails.py` e `incidentes.py`)
+- `dist\lambda_backend.zip` (contiene `lambda_function.py`, `rules_engine.py`, `bedrock_client.py`, `guardrails.py`, `incidentes.py` y `nivel_pro.py`)
 - `dist\amplify_frontend.zip` (opcional si despliegas Amplify sin Git)
 
 ---
@@ -188,6 +188,20 @@ Esto compila el frontend (incluyendo las rutas estáticas `/admin` y `/admin/rep
    - Type: `200 (Rewrite)`
 
    Sin ella, `/admin` y `/admin/reporte` funcionan (el build crea esas dos páginas), pero `/admin/tickets/TI-XXXX` da 404 si se abre por enlace o se recarga.
+
+---
+
+## Paso 8.6: Funciones «nivel pro» (si desplegaste a mano, sin SAM)
+
+Con `sam deploy` todo esto se crea solo desde `infra/template.yaml`. Si montaste la Lambda desde la consola:
+
+1. **Soluciones pasadas (Titan Embeddings):** en Bedrock → *Model access* comprueba que **Titan Text Embeddings V2** está disponible en tu región. La política de la Lambda ya permite `bedrock:InvokeModel` sobre `foundation-model/*`. Si el modelo no está, la app compara por palabras clave (sigue funcionando).
+2. **SLA vencido (EventBridge Scheduler):** **EventBridge** → **Scheduler** → **Create schedule**:
+   - Nombre `TriageTI-RevisionSLA`, *Recurring* → *Rate-based* → `5 minutes`, *Flexible time window* = Off.
+   - Target: **AWS Lambda Invoke** → `TriageTI-Backend`; **Payload**: `{"accion": "revisar_sla"}`.
+   - Permisos: *Create new role for this schedule* → **Create**.
+3. **Panel de CloudWatch:** **CloudWatch** → **Dashboards** → **Create dashboard** `TriageTI` → *Actions* → **View/edit source** → pega el JSON de `TriageDashboard` de `infra/template.yaml` (cambia `${AWS::Region}`, `${TriageFunction}` y `${TriageHttpApi}` por tu región, `TriageTI-Backend` y el ID de tu API). Las métricas aparecen en el namespace **TriageTI** en cuanto entran tickets.
+4. Las rutas nuevas (`/tickets/{id}/similares` y `/tickets/{id}/valoracion`) ya entran por la ruta `ANY /{proxy+}` del Paso 7.
 
 ---
 

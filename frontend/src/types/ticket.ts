@@ -87,6 +87,11 @@ export interface Ticket {
     resuelto_por_usuario?: boolean;
     /** Solo la recibe quien crea el ticket: la pide el cierre por autoservicio. */
     clave_autoservicio?: string;
+    /** El programador de EventBridge lo escaló por SNS al superar su SLA estando abierto */
+    sla_escalado?: boolean;
+    sla_escalado_en?: string;
+    /** Encuesta de satisfacción del usuario */
+    valoracion?: TicketRating;
     guardrail?: GuardrailInfo;
     incidente_masivo?: MassIncident;
 }
@@ -104,6 +109,7 @@ export interface PublicTicketStatus {
     mensaje_usuario: string;
     pasos_usuario: string[];
     resuelto_por_usuario?: boolean;
+    valorado?: boolean;
     incidente_masivo?: {
         id: string;
         usuarios: number;
@@ -126,6 +132,40 @@ export interface TicketsQueueSummary {
     abiertos: number;
     en_curso: number;
     resueltos: number;
+    satisfaccion?: SatisfactionSummary;
+    sla_escalados_activos?: number;
+}
+
+export interface TicketRating {
+    util: boolean;
+    comentario?: string;
+    en: string;
+}
+
+export interface SatisfactionSummary {
+    valoraciones: number;
+    positivas: number;
+    negativas: number;
+    porcentaje: number | null;
+    comentarios_recientes: { ticket_id: string; util: boolean; comentario: string; en: string }[];
+}
+
+export interface SimilarSolution {
+    id: string;
+    titulo_resumen: string;
+    categoria: TicketCategory;
+    prioridad: TicketPriority;
+    solucion: string;
+    resuelto_por_usuario: boolean;
+    actualizado_en: string;
+    similitud: number;
+    metodo: 'bedrock-titan' | 'palabras-clave';
+}
+
+export interface SimilarSolutionsResponse {
+    ticket_id: string;
+    metodo: 'bedrock-titan' | 'palabras-clave';
+    similares: SimilarSolution[];
 }
 
 export interface TicketsListResponse {

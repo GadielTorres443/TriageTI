@@ -148,6 +148,12 @@ export const TicketQueueRow = React.memo<TicketQueueRowProps>(
                                 }}
                             >
                                 {sla.label}
+                                {ticket.sla_escalado ? ' · ESCALADO' : ''}
+                            </Typography>
+                        )}
+                        {ticket.valoracion && (
+                            <Typography component='span' title='Valoración del usuario' sx={{ fontSize: '0.8rem' }}>
+                                {ticket.valoracion.util ? '👍' : '👎'}
                             </Typography>
                         )}
                         <StatusIndicator status={ticket.estado} />

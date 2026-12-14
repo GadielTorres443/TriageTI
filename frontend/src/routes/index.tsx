@@ -7,6 +7,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { UserPortalHeader } from '~components/CustomAppBar';
 import { AppErrorBoundary } from '~components/ErrorBoundary';
 import { SuspenseLoader } from '~components/SuspenseLoader';
+import { SatisfactionSurveyDialog } from '~features/tickets/components/SatisfactionSurveyDialog';
 
 const TicketReportWorkspace = lazy(() =>
     import('~features/tickets/components/TicketReportWorkspace').then((module) => ({
@@ -18,6 +19,7 @@ function UserPortalPage(): React.ReactElement {
     return (
         <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
             <UserPortalHeader />
+            <SatisfactionSurveyDialog />
             <Box component='main' sx={{ flex: 1 }}>
                 <AppErrorBoundary>
                     <SuspenseLoader minHeight={420}>

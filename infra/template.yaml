@@ -17,6 +17,10 @@ Parameters:
     Type: String
     Default: "https://triageti-amwk85.amplify.app"
     Description: URL publica del portal en Amplify que aparece en los correos al usuario.
+  EmbeddingsModelId:
+    Type: String
+    Default: amazon.titan-embed-text-v2:0
+    Description: Modelo de embeddings de Amazon Bedrock para buscar soluciones pasadas (si falla, se compara por palabras).
   SesFromEmail:
     Type: String
     Default: ""
@@ -146,6 +150,9 @@ Resources:
           GUARDRAIL_VERSION: !GetAtt TriageGuardrailVersion.Version
           MASIVO_UMBRAL: !Ref MasivoUmbral
           MASIVO_VENTANA_MIN: !Ref MasivoVentanaMin
+          EMBEDDINGS_MODEL_ID: !Ref EmbeddingsModelId
+          SLA_CRITICA_MIN: "15"
+          SLA_ALTA_MIN: "60"
       Policies:
         # Permisos minimos sobre la tabla DynamoDB especifica
         - Statement:
@@ -256,8 +263,76 @@ Resources:
             ApiId: !Ref TriageHttpApi
             Path: /tickets/{id}
             Method: PUT
+        GetSimilarSolutions:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/{id}/similares
+            Method: GET
+        RateTicket:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TriageHttpApi
+            Path: /tickets/{id}/valoracion
+            Method: POST
+        # Amazon EventBridge Scheduler: cada 5 min revisa los SLA y escala por SNS
+        SlaCheckSchedule:
+          Type: ScheduleV2
+          Properties:
+            Name: TriageTI-RevisionSLA
+            Description: Escala por SNS los tickets criticos/altos abiertos fuera de SLA
+            ScheduleExpression: rate(5 minutes)
+            Input: '{"accion": "revisar_sla"}'
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+
+  # 5. Panel de Amazon CloudWatch con las metricas propias (EMF) y las de los servicios
+  TriageDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: TriageTI
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {"type": "text", "x": 0, "y": 0, "width": 24, "height": 2,
+             "properties": {"markdown": "# TriageTI — operación en vivo\nMétricas propias (namespace **TriageTI**, Embedded Metric Format) + Lambda, API Gateway y DynamoDB."}},
+            {"type": "metric", "x": 0, "y": 2, "width": 8, "height": 6,
+             "properties": {"title": "Tickets creados por prioridad", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries", "stacked": true,
+               "metrics": [["TriageTI", "TicketsCreados", "Prioridad", "critica", {"color": "#d62728"}], ["...", "alta", {"color": "#ff7f0e"}], ["...", "media", {"color": "#bcbd22"}], ["...", "baja", {"color": "#2ca02c"}]]}},
+            {"type": "metric", "x": 8, "y": 2, "width": 8, "height": 6,
+             "properties": {"title": "Tickets por categoría (24 h)", "region": "${AWS::Region}", "stat": "Sum", "period": 86400, "view": "pie",
+               "metrics": [["TriageTI", "TicketsCreados", "Categoria", "seguridad"], ["...", "red"], ["...", "cuentas"], ["...", "correo"], ["...", "servidores"], ["...", "equipos"]]}},
+            {"type": "metric", "x": 16, "y": 2, "width": 8, "height": 6,
+             "properties": {"title": "Quién clasificó: Bedrock vs. heurística", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries", "stacked": true,
+               "metrics": [["TriageTI", "TicketsCreados", "FuenteIA", "bedrock"], ["...", "heuristica"]]}},
+            {"type": "metric", "x": 0, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "Latencia del análisis (ms)", "region": "${AWS::Region}", "period": 300, "view": "timeSeries",
+               "metrics": [["TriageTI", "LatenciaAnalisisMs", {"stat": "p50", "label": "p50"}], ["...", {"stat": "p90", "label": "p90"}]]}},
+            {"type": "metric", "x": 8, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "Tiempo de resolución (min) por prioridad", "region": "${AWS::Region}", "stat": "Average", "period": 3600, "view": "bar",
+               "metrics": [["TriageTI", "TiempoResolucionMin", "Prioridad", "critica"], ["...", "alta"], ["...", "media"], ["...", "baja"]]}},
+            {"type": "metric", "x": 16, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "Cómo se resuelven", "region": "${AWS::Region}", "stat": "Sum", "period": 3600, "view": "timeSeries", "stacked": true,
+               "metrics": [["TriageTI", "TicketsResueltos", "Via", "tecnico"], ["...", "autoservicio"], ["...", "incidente-masivo"]]}},
+            {"type": "metric", "x": 0, "y": 14, "width": 6, "height": 6,
+             "properties": {"title": "SLA vencidos (escalados)", "region": "${AWS::Region}", "stat": "Sum", "period": 3600, "view": "singleValue",
+               "metrics": [["TriageTI", "SlaVencidos"]]}},
+            {"type": "metric", "x": 6, "y": 14, "width": 6, "height": 6,
+             "properties": {"title": "Satisfacción del usuario", "region": "${AWS::Region}", "stat": "Sum", "period": 86400, "view": "singleValue",
+               "metrics": [["TriageTI", "ValoracionPositiva", {"label": "👍"}], [".", "ValoracionNegativa", {"label": "👎"}]]}},
+            {"type": "metric", "x": 12, "y": 14, "width": 6, "height": 6,
+             "properties": {"title": "Seguridad: reglas y Guardrails", "region": "${AWS::Region}", "stat": "Sum", "period": 3600, "view": "timeSeries",
+               "metrics": [["TriageTI", "PrioridadElevadaPorRegla"], [".", "IncidenteMasivo"], [".", "DatosOcultosGuardrail"]]}},
+            {"type": "metric", "x": 18, "y": 14, "width": 6, "height": 6,
+             "properties": {"title": "Salud: Lambda y API", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries",
+               "metrics": [["AWS/Lambda", "Errors", "FunctionName", "${TriageFunction}"], [".", "Throttles", ".", "."], ["AWS/ApiGateway", "5xx", "ApiId", "${TriageHttpApi}"], [".", "4xx", ".", "."]]}}
+          ]
+        }
 
 Outputs:
+  DashboardUrl:
+    Description: Panel de CloudWatch de TriageTI
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=TriageTI"
   GuardrailId:
     Description: ID del guardrail de Amazon Bedrock
     Value: !GetAtt TriageGuardrail.GuardrailId

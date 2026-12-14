@@ -17,8 +17,10 @@ import {
     Typography,
 } from '@mui/material';
 import {
+    AlarmRounded,
     CheckCircleOutlineRounded,
     ConfirmationNumberOutlined,
+    SentimentSatisfiedAltRounded,
     DownloadRounded,
     GppMaybeOutlined,
     ShieldOutlined,
@@ -290,6 +292,59 @@ export const AdminReportView: React.FC = () => {
                         iconColor='#059669'
                         Icon={CheckCircleOutlineRounded}
                     />
+                </Grid>
+
+                <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
+                    <StatCard
+                        label='Satisfacción del usuario'
+                        value={
+                            resumen?.satisfaccion?.porcentaje != null
+                                ? `${resumen.satisfaccion.porcentaje}%`
+                                : '—'
+                        }
+                        subtitle={
+                            resumen?.satisfaccion?.valoraciones
+                                ? `👍 ${resumen.satisfaccion.positivas} · 👎 ${resumen.satisfaccion.negativas} (encuesta por SES)`
+                                : 'Encuesta en el correo de cierre (SES)'
+                        }
+                        iconBg='#fefce8'
+                        iconColor='#ca8a04'
+                        Icon={SentimentSatisfiedAltRounded}
+                    />
+                </Grid>
+
+                <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
+                    <StatCard
+                        label='SLA vencidos escalados'
+                        value={resumen?.sla_escalados_activos ?? 0}
+                        subtitle='EventBridge Scheduler revisa cada 5 min'
+                        iconBg='#fff7ed'
+                        iconColor='#ea580c'
+                        Icon={AlarmRounded}
+                    />
+                </Grid>
+
+                <Grid size={{ xs: 12, lg: 6 }}>
+                    <Paper sx={{ p: 2.25, height: '100%' }}>
+                        <Typography variant='subtitle2' sx={{ fontWeight: 700, mb: 1 }}>
+                            Lo que dicen los usuarios
+                        </Typography>
+                        {(resumen?.satisfaccion?.comentarios_recientes ?? []).length === 0 ? (
+                            <Typography variant='body2' color='text.secondary'>
+                                Aún no hay comentarios en las encuestas.
+                            </Typography>
+                        ) : (
+                            (resumen?.satisfaccion?.comentarios_recientes ?? []).map((c) => (
+                                <Typography key={c.ticket_id} variant='body2' sx={{ mb: 0.75 }}>
+                                    {c.util ? '👍' : '👎'}{' '}
+                                    <Box component='span' sx={{ fontFamily: MONO_FONT_FAMILY, fontSize: '0.75rem' }}>
+                                        {c.ticket_id}
+                                    </Box>{' '}
+                                    «{c.comentario}»
+                                </Typography>
+                            ))
+                        )}
+                    </Paper>
                 </Grid>
             </Grid>
 
