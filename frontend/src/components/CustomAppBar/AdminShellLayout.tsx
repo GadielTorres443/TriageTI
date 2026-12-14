@@ -1,8 +1,8 @@
 /**
  * Layout dedicado para el Panel de Administración (/admin y /admin/reporte).
- * Barra lateral oscura Índigo-Slate separada por completo del Portal del Usuario.
+ * Escucha eventos en tiempo real entre pestañas y mantiene heartbeat resiliente sin bloqueos por microcortes.
  */
-import React, { Suspense, useCallback } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { Box, Button, CircularProgress, Typography } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';
 import {
@@ -13,13 +13,13 @@ import {
     SettingsEthernetRounded,
     ShieldRounded,
 } from '@mui/icons-material';
-import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
-import { ErrorBoundary } from 'react-error-boundary';
 import { MONO_FONT_FAMILY } from '@/config/theme';
 import { useAppStore } from '@/hooks/useAppStore';
 import { useMuiSnackbar } from '@/hooks/useMuiSnackbar';
 import apiClient from '@/lib/apiClient';
+import { subscribeToTicketsUpdates } from '@/lib/realtimeSync';
 import type { HealthResponse, TicketsListResponse } from '~types';
 import { AppErrorBoundary } from '~components/ErrorBoundary';
 import { AdminAuthGate } from './AdminAuthGate';
@@ -88,16 +88,25 @@ const shellStyles: Record<string, SxProps<Theme>> = {
 };
 
 const ActiveTicketsBadge: React.FC = () => {
-    const { data } = useSuspenseQuery<TicketsListResponse, Error>({
+    const liveRefreshEnabled = useAppStore((state) => state.liveRefreshEnabled);
+
+    const { data } = useQuery<TicketsListResponse, Error>({
         queryKey: ['tickets', 'list'],
         queryFn: async (): Promise<TicketsListResponse> => {
             const res = await apiClient.get<TicketsListResponse>('/tickets');
             return res.data;
         },
-        staleTime: 30 * 1000,
+        staleTime: 2000,
+        refetchInterval: liveRefreshEnabled ? 4000 : false,
+        refetchIntervalInBackground: true,
+        throwOnError: false,
     });
 
-    const active = (data.resumen?.abiertos ?? 0) + (data.resumen?.en_curso ?? 0);
+    if (!data?.resumen) {
+        return null;
+    }
+
+    const active = (data.resumen.abiertos ?? 0) + (data.resumen.en_curso ?? 0);
 
     return (
         <Box
@@ -119,21 +128,25 @@ const ActiveTicketsBadge: React.FC = () => {
     );
 };
 
-const SidebarConnectionButton: React.FC<{ onClick: () => void }> = ({ onClick }) => {
-    const { data } = useSuspenseQuery<HealthResponse, Error>({
-        queryKey: ['health'],
-        queryFn: async (): Promise<HealthResponse> => {
-            const res = await apiClient.get<HealthResponse>('/health');
-            return res.data;
-        },
-        staleTime: 60 * 1000,
-        retry: 0,
-    });
+interface SidebarConnectionButtonProps {
+    healthData?: HealthResponse;
+    isError: boolean;
+    onClick: () => void;
+}
 
-    const text =
-        data.modo_almacenamiento === 'local'
-            ? 'API Local'
-            : `AWS (${data.region || 'us-east-1'})`;
+const SidebarConnectionButton: React.FC<SidebarConnectionButtonProps> = ({
+    healthData,
+    isError,
+    onClick,
+}) => {
+    const isOnline = Boolean(healthData) && !isError;
+    const text = !healthData
+        ? isError
+            ? 'Reconectando API...'
+            : 'Conectando...'
+        : healthData.modo_almacenamiento === 'local'
+          ? 'API Local'
+          : `AWS (${healthData.region || 'us-east-2'})`;
 
     return (
         <Button
@@ -142,7 +155,7 @@ const SidebarConnectionButton: React.FC<{ onClick: () => void }> = ({ onClick })
             onClick={onClick}
             sx={{
                 justifyContent: 'flex-start',
-                color: '#cbd5e1',
+                color: isError && !healthData ? '#fcd34d' : '#cbd5e1',
                 fontSize: '0.76rem',
                 fontFamily: MONO_FONT_FAMILY,
                 px: 1.25,
@@ -160,7 +173,7 @@ const SidebarConnectionButton: React.FC<{ onClick: () => void }> = ({ onClick })
                     width: 7,
                     height: 7,
                     borderRadius: '50%',
-                    backgroundColor: '#34d399',
+                    backgroundColor: isOnline ? '#34d399' : '#fbbf24',
                     mr: 0.75,
                 }}
             />
@@ -180,14 +193,28 @@ export const AdminShellLayout: React.FC = () => {
     const adminToken = useAppStore((state) => state.adminToken);
     const clearAdminToken = useAppStore((state) => state.clearAdminToken);
 
-    const { data: healthData, isPending: isHealthPending } = useQuery<HealthResponse, Error>({
+    // Sincronización instantánea (<50ms) cuando se crea o cierra un ticket desde otra pestaña
+    useEffect(() => {
+        return subscribeToTicketsUpdates(() => {
+            void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+        });
+    }, [queryClient]);
+
+    const {
+        data: healthData,
+        isPending: isHealthPending,
+        isError: isHealthError,
+    } = useQuery<HealthResponse, Error>({
         queryKey: ['health'],
         queryFn: async (): Promise<HealthResponse> => {
             const res = await apiClient.get<HealthResponse>('/health');
             return res.data;
         },
-        staleTime: 60 * 1000,
-        retry: 0,
+        staleTime: 15 * 1000,
+        refetchInterval: 20 * 1000,
+        refetchIntervalInBackground: true,
+        retry: 3,
+        throwOnError: false,
     });
 
     const isReportRoute = pathname.startsWith('/admin/reporte');
@@ -201,9 +228,9 @@ export const AdminShellLayout: React.FC = () => {
         void navigate({ to: '/admin/reporte' });
     }, [navigate]);
 
-    const handleGoUserPortal = useCallback((): void => {
-        void navigate({ to: '/' });
-    }, [navigate]);
+    const handleOpenUserPortalNewTab = useCallback((): void => {
+        window.open('/', '_blank', 'noopener,noreferrer');
+    }, []);
 
     const handleOpenApi = useCallback((): void => {
         setApiDialogOpen(true);
@@ -303,11 +330,7 @@ export const AdminShellLayout: React.FC = () => {
                             sx={getNavSx(isTicketsRoute)}
                         >
                             <span>Tickets</span>
-                            <ErrorBoundary fallback={null}>
-                                <Suspense fallback={null}>
-                                    <ActiveTicketsBadge />
-                                </Suspense>
-                            </ErrorBoundary>
+                            <ActiveTicketsBadge />
                         </Button>
 
                         <Button
@@ -321,25 +344,11 @@ export const AdminShellLayout: React.FC = () => {
                 </Box>
 
                 <Box sx={shellStyles.footerStack}>
-                    <ErrorBoundary
-                        fallback={
-                            <Button
-                                size='small'
-                                onClick={handleOpenApi}
-                                sx={{
-                                    justifyContent: 'flex-start',
-                                    color: '#fca5a5',
-                                    fontSize: '0.75rem',
-                                }}
-                            >
-                                Sin conexión API
-                            </Button>
-                        }
-                    >
-                        <Suspense fallback={null}>
-                            <SidebarConnectionButton onClick={handleOpenApi} />
-                        </Suspense>
-                    </ErrorBoundary>
+                    <SidebarConnectionButton
+                        healthData={healthData}
+                        isError={isHealthError}
+                        onClick={handleOpenApi}
+                    />
 
                     {adminToken && (
                         <Button
@@ -365,7 +374,7 @@ export const AdminShellLayout: React.FC = () => {
                     <Button
                         size='small'
                         endIcon={<OpenInNewRounded sx={{ fontSize: 14 }} />}
-                        onClick={handleGoUserPortal}
+                        onClick={handleOpenUserPortalNewTab}
                         sx={{
                             justifyContent: 'space-between',
                             color: '#cbd5e1',

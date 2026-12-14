@@ -1,5 +1,6 @@
 /**
- * Hooks con useSuspenseQuery, auto-refresco configurable y estrategia Cache-First para tickets.
+ * Hooks con useSuspenseQuery, sincronización en vivo (cada 4s incluso en pestañas en segundo plano)
+ * y estrategia Cache-First para tickets individuales.
  */
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import type { UseSuspenseQueryResult } from '@tanstack/react-query';
@@ -16,10 +17,12 @@ export function useSuspenseTicketsList(): UseSuspenseQueryResult<
     return useSuspenseQuery<TicketsListResponse, Error>({
         queryKey: ['tickets', 'list'],
         queryFn: () => ticketsApi.getTickets(),
-        staleTime: 15 * 1000,
+        staleTime: 2000,
         gcTime: 10 * 60 * 1000,
-        refetchOnWindowFocus: false,
-        refetchInterval: liveRefreshEnabled ? 20 * 1000 : false,
+        refetchOnWindowFocus: 'always',
+        refetchOnReconnect: 'always',
+        refetchInterval: liveRefreshEnabled ? 4000 : false,
+        refetchIntervalInBackground: true,
     });
 }
 
@@ -49,8 +52,8 @@ export function useSuspenseTicket(
 
             return ticketsApi.getTicket(ticketId);
         },
-        staleTime: 2 * 60 * 1000,
+        staleTime: 15 * 1000,
         gcTime: 10 * 60 * 1000,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: true,
     });
 }

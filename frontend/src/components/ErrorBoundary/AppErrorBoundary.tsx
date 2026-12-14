@@ -1,7 +1,7 @@
 /**
- * ErrorBoundary integrado con TanStack Query para recuperación limpia ante fallos de red o API.
+ * ErrorBoundary con auto-reconexión automática ante microcortes de red o arranques en frío de Lambda.
  */
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { Box, Button, Paper, Typography } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';
 import { ErrorOutline, Refresh, SettingsEthernet } from '@mui/icons-material';
@@ -9,6 +9,7 @@ import { QueryErrorResetBoundary } from '@tanstack/react-query';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { FallbackProps } from 'react-error-boundary';
 import { useAppStore } from '@/hooks/useAppStore';
+import apiClient from '@/lib/apiClient';
 
 interface AppErrorBoundaryProps {
     /** Contenido protegido por el límite de error */
@@ -48,6 +49,29 @@ const ErrorFallbackView: React.FC<FallbackProps> = ({
 }) => {
     const setApiDialogOpen = useAppStore((state) => state.setApiDialogOpen);
 
+    useEffect(() => {
+        const handleOnline = (): void => {
+            resetErrorBoundary();
+        };
+        window.addEventListener('online', handleOnline);
+
+        const intervalId = window.setInterval(() => {
+            apiClient
+                .get('/health')
+                .then(() => {
+                    resetErrorBoundary();
+                })
+                .catch(() => {
+                    // Sigue reintentando en segundo plano cada 4s
+                });
+        }, 4000);
+
+        return (): void => {
+            window.removeEventListener('online', handleOnline);
+            window.clearInterval(intervalId);
+        };
+    }, [resetErrorBoundary]);
+
     const handleOpenApiSettings = useCallback((): void => {
         setApiDialogOpen(true);
     }, [setApiDialogOpen]);
@@ -55,7 +79,7 @@ const ErrorFallbackView: React.FC<FallbackProps> = ({
     const errorMessage =
         error instanceof Error
             ? error.message
-            : 'Se produjo un error inesperado al consultar el servicio.';
+            : 'Reconectando automáticamente con el servicio...';
 
     return (
         <Box sx={boundaryStyles.outer}>
@@ -63,7 +87,7 @@ const ErrorFallbackView: React.FC<FallbackProps> = ({
                 <Box sx={boundaryStyles.titleRow}>
                     <ErrorOutline fontSize='small' />
                     <Typography variant='h6'>
-                        No se pudo conectar con el servicio
+                        Reconectando con el servicio...
                     </Typography>
                 </Box>
                 <Typography variant='body2' color='text.secondary'>
@@ -76,7 +100,7 @@ const ErrorFallbackView: React.FC<FallbackProps> = ({
                         startIcon={<Refresh fontSize='small' />}
                         onClick={resetErrorBoundary}
                     >
-                        Reintentar
+                        Reintentar ahora
                     </Button>
                     <Button
                         variant='outlined'

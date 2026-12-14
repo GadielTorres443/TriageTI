@@ -1,11 +1,11 @@
 /**
  * Encabezado limpio y amigable exclusivo para el Portal del Usuario (/).
+ * Sin ningún enlace ni botón hacia el Panel Admin (que se abre en su propia pestaña /admin).
  */
-import React, { useCallback } from 'react';
-import { Box, Button, Typography } from '@mui/material';
+import React from 'react';
+import { Box, Typography } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';
-import { AdminPanelSettingsOutlined, SupportAgent } from '@mui/icons-material';
-import { useNavigate } from '@tanstack/react-router';
+import { SupportAgent } from '@mui/icons-material';
 
 const headerStyles: Record<string, SxProps<Theme>> = {
     bar: {
@@ -41,12 +41,6 @@ const headerStyles: Record<string, SxProps<Theme>> = {
 };
 
 export const UserPortalHeader: React.FC = () => {
-    const navigate = useNavigate();
-
-    const handleGoAdmin = useCallback((): void => {
-        void navigate({ to: '/admin' });
-    }, [navigate]);
-
     return (
         <Box component='header' sx={headerStyles.bar}>
             <Box sx={headerStyles.brandGroup}>
@@ -69,21 +63,6 @@ export const UserPortalHeader: React.FC = () => {
                     </Typography>
                 </Box>
             </Box>
-
-            <Button
-                variant='outlined'
-                size='small'
-                startIcon={<AdminPanelSettingsOutlined fontSize='small' />}
-                onClick={handleGoAdmin}
-                sx={{
-                    fontSize: '0.8rem',
-                    color: 'text.secondary',
-                    borderColor: 'divider',
-                    backgroundColor: '#ffffff',
-                }}
-            >
-                Panel Admin
-            </Button>
         </Box>
     );
 };

@@ -92,12 +92,15 @@ class TriageLocalHandler(BaseHTTPRequestHandler):
         headers = respuesta.get("headers", {})
         body_bytes = str(respuesta.get("body", "")).encode("utf-8")
 
-        self.send_response(codigo)
-        for clave, valor in headers.items():
-            self.send_header(clave, valor)
-        self.send_header("Content-Length", str(len(body_bytes)))
-        self.end_headers()
-        self.wfile.write(body_bytes)
+        try:
+            self.send_response(codigo)
+            for clave, valor in headers.items():
+                self.send_header(clave, valor)
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
     def _servir_estatico(self) -> None:
         parsed = urlparse(self.path)

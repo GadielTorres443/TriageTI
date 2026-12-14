@@ -1,16 +1,14 @@
 /**
  * Instancia única centralizada de Axios para todas las peticiones HTTP.
- * Adjunta X-Admin-Token automáticamente cuando existe sesión admin activa.
+ * Evita cabeceras personalizadas no estándar en GET para no provocar fallos de CORS preflight
+ * en Amazon API Gateway, y propaga admin_token por parámetro seguro sobre HTTPS cuando aplica.
  */
 import axios from 'axios';
 import type { AxiosError } from 'axios';
 import { getEffectiveApiBaseUrl, useAppStore } from '@/hooks/useAppStore';
 
 export const apiClient = axios.create({
-    timeout: 28000,
-    headers: {
-        'Content-Type': 'application/json',
-    },
+    timeout: 25000,
 });
 
 apiClient.interceptors.request.use((config) => {
@@ -18,8 +16,15 @@ apiClient.interceptors.request.use((config) => {
     config.baseURL = dynamicBase || '';
 
     const token = useAppStore.getState().adminToken;
-    if (token && !config.headers['X-Admin-Token']) {
-        config.headers['X-Admin-Token'] = token;
+    if (token) {
+        const existingParams =
+            typeof config.params === 'object' && config.params !== null
+                ? (config.params as Record<string, unknown>)
+                : {};
+        config.params = {
+            ...existingParams,
+            admin_token: token,
+        };
     }
     return config;
 });

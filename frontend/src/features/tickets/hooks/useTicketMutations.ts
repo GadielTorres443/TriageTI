@@ -5,6 +5,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { UseMutationResult } from '@tanstack/react-query';
 import { useMuiSnackbar } from '@/hooks/useMuiSnackbar';
+import { broadcastTicketsUpdated } from '@/lib/realtimeSync';
 import type { CreateTicketPayload, Ticket, TicketsListResponse } from '~types';
 import { ticketsApi } from '../api/ticketsApi';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../helpers/ticketHelpers';
@@ -35,6 +36,7 @@ export function useCreateTicket(): UseMutationResult<
         onSuccess: (createdTicket: Ticket): void => {
             queryClient.setQueryData<Ticket>(['ticket', createdTicket.id], createdTicket);
             void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+            broadcastTicketsUpdated();
             const prioLabel = PRIORITY_LABELS[createdTicket.prioridad] ?? createdTicket.prioridad;
             showSuccess(`Ticket ${createdTicket.id} registrado (Prioridad ${prioLabel})`);
         },
@@ -97,6 +99,7 @@ export function useUpdateTicketStatus(): UseMutationResult<
 
         onSuccess: (updatedTicket: Ticket): void => {
             queryClient.setQueryData<Ticket>(['ticket', updatedTicket.id], updatedTicket);
+            broadcastTicketsUpdated();
             const statusText = STATUS_LABELS[updatedTicket.estado] ?? updatedTicket.estado;
             showSuccess(`${updatedTicket.id} actualizado a ${statusText}`);
         },
@@ -148,6 +151,7 @@ export function useUpdateTicketNotes(): UseMutationResult<
         onSuccess: (updatedTicket: Ticket): void => {
             queryClient.setQueryData<Ticket>(['ticket', updatedTicket.id], updatedTicket);
             void queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
+            broadcastTicketsUpdated();
             showSuccess(`Notas guardadas en ${updatedTicket.id}`);
         },
         onError: (error: Error): void => {
@@ -168,6 +172,7 @@ export function useSelfServiceResolve(): UseMutationResult<
         mutationFn: (ticketId: string) => ticketsApi.resolveBySelfService(ticketId),
         onSuccess: (res): void => {
             void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+            broadcastTicketsUpdated();
             showSuccess(`Solicitud ${res.id} cerrada por autoservicio`);
         },
         onError: (error: Error): void => {
@@ -189,6 +194,7 @@ export function useResolveMassIncident(): UseMutationResult<
             ticketsApi.resolveMassIncident(incidenteId, notaResolucion),
         onSuccess: (res): void => {
             void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+            broadcastTicketsUpdated();
             showSuccess(
                 `Incidente ${res.incidente_id} cerrado (${res.resueltos} tickets resueltos)`,
             );

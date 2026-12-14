@@ -25,6 +25,7 @@ import {
 } from '@mui/icons-material';
 import { useSuspenseQueries } from '@tanstack/react-query';
 import { MONO_FONT_FAMILY } from '@/config/theme';
+import { useAppStore } from '@/hooks/useAppStore';
 import { ticketsApi } from '~features/tickets/api/ticketsApi';
 import {
     CATEGORY_PALETTE,
@@ -97,12 +98,16 @@ const StatCard: React.FC<StatCardProps> = ({
 );
 
 export const AdminReportView: React.FC = () => {
+    const liveRefreshEnabled = useAppStore((state) => state.liveRefreshEnabled);
+
     const [ticketsQuery, rulesQuery] = useSuspenseQueries({
         queries: [
             {
                 queryKey: ['tickets', 'list'],
                 queryFn: () => ticketsApi.getTickets(),
-                staleTime: 30 * 1000,
+                staleTime: 2000,
+                refetchInterval: liveRefreshEnabled ? 4000 : false,
+                refetchIntervalInBackground: true,
             },
             {
                 queryKey: ['rules'],

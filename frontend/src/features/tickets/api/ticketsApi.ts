@@ -106,14 +106,10 @@ export const ticketsApi = {
     },
 
     /**
-     * Verifica la clave de administrador contra el backend
+     * Verifica la clave de administrador contra el backend sin requerir cabeceras CORS extra
      */
     verifyAdminToken: async (token: string): Promise<boolean> => {
-        await apiClient.post(
-            '/admin/verify',
-            {},
-            { headers: { 'X-Admin-Token': token } },
-        );
+        await apiClient.post('/admin/verify', { admin_token: token });
         return true;
     },
 };

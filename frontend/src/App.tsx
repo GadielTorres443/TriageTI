@@ -1,5 +1,5 @@
 /**
- * Proveedores raíz de la aplicación: MUI v7 Theme, TanStack Query, Snackbar y TanStack Router.
+ * Proveedores raíz de la aplicación: MUI v7 Theme, TanStack Query resiliente, Snackbar y TanStack Router.
  */
 import React from 'react';
 import { CssBaseline, ThemeProvider } from '@mui/material';
@@ -12,11 +12,13 @@ import { routeTree } from './routeTree.gen';
 const queryClient = new QueryClient({
     defaultOptions: {
         queries: {
-            staleTime: 1000 * 60 * 5,
+            staleTime: 1000 * 10,
             gcTime: 1000 * 60 * 10,
-            refetchOnWindowFocus: false,
-            refetchOnMount: false,
-            retry: 1,
+            refetchOnWindowFocus: true,
+            refetchOnReconnect: true,
+            retry: 3,
+            retryDelay: (attemptIndex: number): number =>
+                Math.min(800 * 2 ** attemptIndex, 5000),
         },
     },
 });

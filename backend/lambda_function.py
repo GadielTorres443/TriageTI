@@ -79,23 +79,28 @@ def _admin_protegido() -> bool:
     return bool(os.environ.get("ADMIN_TOKEN", "").strip())
 
 
-def _es_admin_autorizado(event: Dict[str, Any]) -> bool:
+def _es_admin_autorizado(event: Dict[str, Any], payload: Optional[Dict[str, Any]] = None) -> bool:
     token_esperado = os.environ.get("ADMIN_TOKEN", "").strip()
     if not token_esperado:
         return True
-    headers = event.get("headers") or {}
-    if not isinstance(headers, dict):
-        return False
     recibido = ""
-    for clave, valor in headers.items():
-        if not isinstance(clave, str) or not isinstance(valor, str):
-            continue
-        k = clave.lower()
-        if k == "x-admin-token":
-            recibido = valor.strip()
-            break
-        if k == "authorization" and valor.lower().startswith("bearer "):
-            recibido = valor[7:].strip()
+    headers = event.get("headers") or {}
+    if isinstance(headers, dict):
+        for clave, valor in headers.items():
+            if not isinstance(clave, str) or not isinstance(valor, str):
+                continue
+            k = clave.lower()
+            if k == "x-admin-token":
+                recibido = valor.strip()
+                break
+            if k == "authorization" and valor.lower().startswith("bearer "):
+                recibido = valor[7:].strip()
+    if not recibido:
+        params = event.get("queryStringParameters") or {}
+        if isinstance(params, dict) and isinstance(params.get("admin_token"), str):
+            recibido = params["admin_token"].strip()
+    if not recibido and isinstance(payload, dict) and isinstance(payload.get("admin_token"), str):
+        recibido = payload["admin_token"].strip()
     if not recibido:
         return False
     return hmac.compare_digest(recibido, token_esperado)
@@ -790,7 +795,8 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             )
 
         if metodo == "POST" and ruta == "/admin/verify":
-            if not _es_admin_autorizado(event):
+            payload_verify = _leer_cuerpo_objeto(event)
+            if not _es_admin_autorizado(event, payload_verify):
                 return _respuesta_no_autorizado()
             return _respuesta_http(200, {"ok": True})
 

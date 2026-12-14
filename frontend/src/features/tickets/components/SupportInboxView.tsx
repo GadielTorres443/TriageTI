@@ -174,8 +174,8 @@ export const SupportInboxView: React.FC<SupportInboxViewProps> = ({
                     <Tooltip
                         title={
                             liveRefreshEnabled
-                                ? 'Auto-actualización activa cada 20s (clic para pausar)'
-                                : 'Auto-actualización pausada (clic para activar)'
+                                ? 'Sincronización en tiempo real activa (4s + instantánea entre pestañas)'
+                                : 'Sincronización en vivo pausada (clic para activar)'
                         }
                     >
                         <Button

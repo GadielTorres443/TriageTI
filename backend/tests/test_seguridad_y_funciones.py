@@ -253,6 +253,26 @@ class TestSeguridadYFuncionesNuevas(unittest.TestCase):
         self.assertEqual(res["resueltos"], 3)
         self.assertTrue(all(t["estado"] == "resuelto" for t in res["tickets"]))
 
+    def test_admin_token_sin_cabeceras_cors_extra(self) -> None:
+        # Verifica compatibilidad CORS Simple Request (query param y JSON body)
+        r_verify = self.lf.lambda_handler(
+            {
+                "httpMethod": "POST",
+                "path": "/admin/verify",
+                "body": json.dumps({"admin_token": "clave-guardia-2026"}),
+            }
+        )
+        self.assertEqual(r_verify["statusCode"], 200)
+
+        r_list = self.lf.lambda_handler(
+            {
+                "httpMethod": "GET",
+                "path": "/tickets",
+                "queryStringParameters": {"admin_token": "clave-guardia-2026"},
+            }
+        )
+        self.assertEqual(r_list["statusCode"], 200)
+
 
 if __name__ == "__main__":
     unittest.main()
