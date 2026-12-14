@@ -119,6 +119,16 @@ class TestRevision3(unittest.TestCase):
         _, cuerpo = self._call("GET", f"/tickets/{t['id']}", headers=ADMIN)
         self.assertNotEqual(cuerpo["ticket"]["estado"], "resuelto")
 
+    def test_ninguna_respuesta_admin_devuelve_la_clave(self):
+        os.environ["ADMIN_TOKEN"] = ""  # el peor caso: consola admin sin clave
+        t = self._crear("No puedo abrir Outlook, me pide iniciar sesion otra vez")
+        for metodo, ruta, body in (("GET", "/tickets", None), ("GET", f"/tickets/{t['id']}", None),
+                                   ("PATCH", f"/tickets/{t['id']}", {"estado": "en curso"})):
+            r = self.lf.lambda_handler({"httpMethod": metodo, "path": ruta,
+                                        "body": json.dumps(body) if body else None})
+            self.assertEqual(r["statusCode"], 200)
+            self.assertNotIn("clave_autoservicio", r["body"], ruta)
+
     # --- /admin/verify ---------------------------------------------------------
     def test_verify_sin_admin_token_configurado_no_acepta_claves(self):
         os.environ["ADMIN_TOKEN"] = ""

@@ -87,6 +87,14 @@ def _comparar_secreto(recibido: Any, esperado: str) -> bool:
     return hmac.compare_digest(recibido.encode("utf-8"), esperado.encode("utf-8"))
 
 
+def _sin_clave(ticket: Any) -> Any:
+    """Copia del ticket sin clave_autoservicio: solo la recibe quien crea el ticket, ni siquiera el panel
+    admin (si ADMIN_TOKEN faltara, la cola filtraría las claves de todos)."""
+    if isinstance(ticket, dict) and "clave_autoservicio" in ticket:
+        return {k: v for k, v in ticket.items() if k != "clave_autoservicio"}
+    return ticket
+
+
 def _admin_protegido() -> bool:
     return bool(os.environ.get("ADMIN_TOKEN", "").strip())
 
@@ -1062,7 +1070,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             }
             # Sin tope, con unos cientos de tickets largos la respuesta pasaba de los
             # 6 MB que admite Lambda y la cola dejaba de cargar.
-            return _respuesta_http(200, {"tickets": tickets[:limite], "resumen": resumen})
+            return _respuesta_http(200, {"tickets": [_sin_clave(t) for t in tickets[:limite]], "resumen": resumen})
 
         if metodo == "POST" and ruta == "/tickets":
             payload = _leer_cuerpo_objeto(event)
@@ -1199,7 +1207,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                 {
                     "incidente_id": incidente_id,
                     "resueltos": len(resueltos),
-                    "tickets": resueltos,
+                    "tickets": [_sin_clave(t) for t in resueltos],
                 },
             )
 
@@ -1212,7 +1220,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
             encontrado = obtener_ticket_por_id(ticket_id)
             if not encontrado:
                 return _respuesta_http(404, {"error": f"No se encontró el ticket {ticket_id}."})
-            return _respuesta_http(200, {"ticket": encontrado})
+            return _respuesta_http(200, {"ticket": _sin_clave(encontrado)})
 
         if metodo in ("PATCH", "PUT") and coincidencia:
             if not _es_admin_autorizado(event):
@@ -1283,7 +1291,7 @@ def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]
                     }
                 )
             )
-            return _respuesta_http(200, {"ticket": actualizado})
+            return _respuesta_http(200, {"ticket": _sin_clave(actualizado)})
 
         return _respuesta_http(404, {"error": f"Ruta no encontrada: {metodo} {ruta}"})
 
