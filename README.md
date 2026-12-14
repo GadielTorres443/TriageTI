@@ -1,44 +1,56 @@
-# ⚡ TriageTI — Mesa de Ayuda TI Híbrida (Amazon Bedrock + Reglas Deterministas)
+# TriageTI — Mesa de Ayuda TI Híbrida (Amazon Bedrock + Reglas Deterministas)
 
 Proyecto desarrollado para el **Hackathon AWS desde Cero** (Código Facilito + AWS).
 
-> **Enlace Demo en Línea (AWS Amplify):** https://triageti-amwk85.amplify.app  
-> **Consola Admin en Línea:** https://triageti-amwk85.amplify.app/admin  
+> **Portal de Usuario (Demo en Línea):** https://triageti-amwk85.amplify.app  
+> **Consola Admin (Tickets en Vivo):** https://triageti-amwk85.amplify.app/admin  
+> **Reporte Ejecutivo y Reglas:** https://triageti-amwk85.amplify.app/admin/reporte  
 > **Video de Presentación (≤ 5 min):** `PENDIENTE_PEGAR_ENLACE_DE_VIDEO_AQUI`
 
 ---
 
-## 🎯 El Problema
+## El Problema
+
 En las mesas de ayuda de TI, los usuarios reportan incidentes con sus propias palabras (*"mis archivos tienen una extensión rara"*, *"nadie en el piso tiene red"*, *"puse mi clave en un link raro"*).
 - El triage manual tarda minutos u horas críticas y satura al equipo de Nivel 1.
 - Delegar el 100% de la decisión a un LLM puro es riesgoso: una respuesta ambigua del modelo podría clasificar como prioridad `media` o `baja` un ataque de **ransomware** o una **caída masiva**.
-
-## 💡 Nuestra Solución: IA Generativa con Guardrails Deterministas
-**TriageTI** procesa el reporte en lenguaje natural en pocos segundos:
-1. **Clasifica el ticket:** `cuentas`, `correo`, `red`, `seguridad`, `servidores` o `equipos`.
-2. **Prioriza (`crítica`, `alta`, `media`, `baja`) y explica por qué.**
-3. **Protege datos sensibles (Amazon Bedrock Guardrails):** anonimiza contraseñas, correos, tarjetas o llaves AWS y bloquea intentos de *prompt injection* antes de guardar o enviar alertas.
-4. **Detecta incidentes masivos por agrupación:** si 3+ usuarios distintos reportan un fallo similar en 15 minutos, agrupa los tickets y eleva automáticamente a incidente masivo crítico.
-5. **Responde de inmediato al usuario** con pasos seguros y permite consultar su folio sin iniciar sesión (`GET /tickets/{id}/estado`).
-6. **Equipa al técnico en `/admin` y `/admin/reporte`** (protegido opcionalmente con `ADMIN_TOKEN`): pasos concretos, comandos copiables, notas internas, auto-refresco en vivo, aviso por correo (Amazon SNS) y exportación a CSV.
-
-### 🛡️ ¿Qué la hace distinta?
-**La IA no decide sola.** Después de consultar a **Amazon Bedrock**, un **Motor de Reglas Deterministas** evalúa patrones críticos de seguridad y continuidad operativa (`SEC-RANSOMWARE`, `SEC-PHISHING-COMPROMISO`, `INF-IMPACTO-MASIVO`, `ACC-CUENTA-BLOQUEADA`, etc.). Si una regla coincide, **eleva o garantiza la prioridad mínima aunque el modelo se equivoque**, y la interfaz web muestra de forma transparente **qué regla actuó**.
+- Los usuarios no saben en qué estatus va su solicitud sin volver a escribir o llamar a soporte.
 
 ---
 
-## ☁️ Arquitectura Serverless en AWS
+## Nuestra Solución: IA Generativa con Guardrails Deterministas
+
+**TriageTI** procesa el reporte en lenguaje natural en pocos segundos y conecta al usuario con el equipo de soporte de extremo a extremo:
+
+1. **Clasifica el ticket:** `cuentas`, `correo`, `red`, `seguridad`, `servidores` o `equipos`.
+2. **Prioriza (`crítica`, `alta`, `media`, `baja`) y explica por qué.**
+3. **Protege datos sensibles (Amazon Bedrock Guardrails):** anonimiza contraseñas, llaves AWS, tarjetas, teléfonos y correos incluidos en la descripción, y bloquea intentos de *prompt injection* (`SEC-INYECCION-PROMPT`) antes de guardar o consultar al modelo.
+4. **Detecta incidentes masivos por agrupación (`INF-REPORTES-MULTIPLES`):** si 3 o más usuarios distintos reportan un problema similar en 15 minutos, agrupa los tickets en un incidente crítico único, evita duplicar alertas y permite al técnico cerrarlos todos en 1 clic.
+5. **Confirma por correo (Amazon SES) y da autoservicio inmediato:** al registrar un ticket con su correo, el usuario recibe confirmación con su folio, prioridad y pasos seguros; si los pasos lo resuelven, puede cerrar su propio ticket en 1 clic.
+6. **Seguimiento en vivo por correo o folio:** desde el portal de usuario (`/`), cualquier persona puede ingresar su **correo electrónico** o **folio** para ver el avance en tiempo real (`Abierto` → `En curso` → `Resuelto`) sin exponer notas internas ni comandos técnicos.
+7. **Consola Admin separada y en tiempo real (`/admin` y `/admin/reporte`):** pestaña independiente (sin enlaces visibles desde el portal de usuario), sincronización automática en vivo, protección opcional con `ADMIN_TOKEN`, cambio de estado con notificación por correo al usuario vía **Amazon SES**, notas internas, SLA ITIL en vivo, comandos técnicos filtrados contra instrucciones destructivas, alerta a guardia por **Amazon SNS** y exportación a CSV.
+
+### ¿Qué la hace distinta?
+
+**La IA no decide sola.** Después de consultar a **Amazon Bedrock**, un **Motor de Reglas Deterministas** evalúa patrones críticos de seguridad y continuidad operativa (`SEC-RANSOMWARE`, `SEC-PHISHING-COMPROMISO`, `INF-IMPACTO-MASIVO`, `ACC-CUENTA-BLOQUEADA`, `SEC-INYECCION-PROMPT`, `INF-REPORTES-MULTIPLES`, etc.). Si una regla coincide, **eleva o garantiza la prioridad mínima aunque el modelo se equivoque**, y la interfaz web muestra con total transparencia **qué regla actuó**.
+
+---
+
+## Arquitectura Serverless en AWS
 
 ```mermaid
 flowchart LR
-    U["Usuario / Técnico TI"] -->|HTTPS| AMP["AWS Amplify<br/>Frontend Web"]
+    U["Usuario (/)"] -->|HTTPS| AMP["AWS Amplify<br/>Portal Usuario y Admin"]
+    A["Técnico TI (/admin)"] -->|HTTPS| AMP
     AMP -->|REST JSON| APIGW["Amazon API Gateway<br/>HTTP API"]
     APIGW --> LAM["AWS Lambda<br/>Python 3.12"]
-    LAM -->|1. Clasificación y<br/>pasos técnicos| BED["Amazon Bedrock<br/>Amazon Nova Lite"]
-    LAM -->|2. Guardrails de<br/>prioridad mínima| RULES["Motor de Reglas<br/>Deterministas"]
-    LAM -->|3. Cola y estados| DDB[("Amazon DynamoDB<br/>TriageTI-Tickets")]
-    LAM -->|4. Si es CRÍTICO| SNS["Amazon SNS<br/>Correo a Guardia"]
-    LAM -->|5. Auditoría JSON| CW["Amazon CloudWatch<br/>Logs"]
+    LAM -->|0. PII y Prompt Injection| GR["Amazon Bedrock Guardrails<br/>(con filtro local de respaldo)"]
+    LAM -->|1. Clasificación y pasos| BED["Amazon Bedrock<br/>Amazon Nova Lite"]
+    LAM -->|2. Guardrails fijos e<br/>Incidentes Masivos| RULES["Motor de Reglas<br/>Deterministas"]
+    LAM -->|3. Cola, notas y estados| DDB[("Amazon DynamoDB<br/>TriageTI-Tickets")]
+    LAM -->|4. Alerta si CRÍTICO| SNS["Amazon SNS<br/>Correo a Guardia TI"]
+    LAM -->|5. Folio y cambios de<br/>estatus al usuario| SES["Amazon SES<br/>Correo al Solicitante"]
+    LAM -->|6. Auditoría JSON| CW["Amazon CloudWatch<br/>Logs"]
     IAM["AWS IAM<br/>Permisos Mínimos"] -.-> LAM
 ```
 
@@ -46,65 +58,110 @@ flowchart LR
 
 | Servicio AWS | Rol dentro de TriageTI |
 | :--- | :--- |
-| **AWS Amplify** | Hosting web serverless con HTTPS continuo para las vistas de Usuario, Cola de Técnico y Catálogo de Reglas. |
-| **Amazon API Gateway** | Puerta de enlace HTTP REST con CORS para `POST /tickets`, `GET /tickets`, `PATCH /tickets/{id}` y `GET /rules`. |
-| **AWS Lambda (Python 3.12)** | Lógica serverless que integra Bedrock, aplica el motor de reglas fijas, persiste en DynamoDB y notifica por SNS. |
-| **Amazon Bedrock** | Modelo generativo (`Amazon Nova Lite` vía API `converse`) para clasificación semántica, guía de usuario y comandos técnicos. |
-| **Amazon DynamoDB** | Almacenamiento NoSQL serverless (`PAY_PER_REQUEST`) de tickets, trazabilidad de reglas y estados (`abierto`, `en curso`, `resuelto`). |
-| **Amazon SNS** | Envío instantáneo de correo electrónico al técnico de guardia cuando un ticket alcanza prioridad `crítica`. |
-| **Amazon CloudWatch** | Registro estructurado en JSON de cada ticket evaluado, regla disparada y transición de estado. |
-| **AWS IAM** | Política de **privilegios mínimos** limitada estrictamente a `PutItem/GetItem/Scan/UpdateItem` en la tabla, `Publish` en el tópico SNS e `InvokeModel` en Bedrock. |
+| **AWS Amplify** | Hosting web serverless con HTTPS continuo para el Portal de Usuario (`/`), Consola Admin (`/admin`) y Reporte Ejecutivo (`/admin/reporte`), con generación de rutas estáticas para acceso directo `200 OK`. |
+| **Amazon API Gateway** | Puerta de enlace HTTP API con CORS para todos los endpoints públicos y administrativos. |
+| **AWS Lambda (Python 3.12)** | Backend serverless que orquesta Bedrock Guardrails, Bedrock Nova Lite, el motor de reglas deterministas, la agrupación de incidentes masivos, DynamoDB, SNS y SES. |
+| **Amazon Bedrock** | Modelo generativo (`Amazon Nova Lite` vía API `converse`) para clasificación semántica, guía de autoservicio y comandos técnicos (con filtro de seguridad que descarta comandos destructivos). |
+| **Amazon Bedrock Guardrails** | Anonimización de datos sensibles (PII) y detección de ataques de *prompt injection* (`ApplyGuardrail`), con respaldo determinista local si no está configurado. |
+| **Amazon DynamoDB** | Almacenamiento NoSQL serverless (`PAY_PER_REQUEST`) de tickets, correos, notas del técnico, incidentes masivos, trazabilidad de reglas y estados (`abierto`, `en curso`, `resuelto`). |
+| **Amazon SNS** | Envío instantáneo de alerta por correo al técnico de guardia cuando un ticket alcanza prioridad `crítica` (con control anti-duplicados en incidentes masivos y tope diario configurable). |
+| **Amazon SES** | Envío de correos transaccionales HTML/texto al solicitante con su folio e información al crear el ticket, y actualización automática cuando el técnico cambia el estatus hasta quedar `resuelto`. |
+| **Amazon CloudWatch** | Registro estructurado en JSON de cada ticket creado, regla activada, detección de guardrail, resolución por autoservicio o incidente masivo y transición de estado. |
+| **AWS IAM** | Política de **privilegios mínimos** limitada estrictamente a `PutItem/GetItem/Scan/UpdateItem` en la tabla DynamoDB, `Publish` en el tópico SNS, `SendEmail` en SES e `InvokeModel`/`ApplyGuardrail` en Bedrock. |
 
 ---
 
-## 📂 Estructura del Repositorio
+## Endpoints de la API
+
+| Método | Ruta | Acceso | Descripción |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Público | Estado del servicio, región AWS, modo de almacenamiento y si `ADMIN_TOKEN` está activo. |
+| `GET` | `/rules` | Público | Catálogo completo de reglas deterministas activas. |
+| `POST` | `/tickets` | Público | Crea y analiza un ticket (recibe `solicitante`, `correo_solicitante`, `descripcion`), aplica Guardrails + Bedrock + Reglas, dispara SNS/SES y guarda en DynamoDB. |
+| `GET` | `/tickets/por-correo?correo=...` | Público | Devuelve la lista de tickets asociados a ese correo con solo campos públicos seguros (folio, estado, prioridad, pasos de usuario). |
+| `GET` | `/tickets/{id}/estado` | Público | Consulta pública acotada por folio sin exponer notas internas ni comandos técnicos. |
+| `POST` | `/tickets/{id}/autoservicio` | Público | Permite al usuario cerrar su propio ticket en 1 clic si los pasos de autoservicio funcionaron. |
+| `POST` | `/admin/verify` | Admin | Valida el `ADMIN_TOKEN` cuando la protección de consola administrativa está habilitada. |
+| `GET` | `/tickets` | Admin | Lista la cola priorizada (`?estado=...&limite=...`) y el resumen de métricas en vivo. |
+| `GET` | `/tickets/{id}` | Admin | Detalle completo de un ticket (comandos técnicos, explicación de regla, notas, guardrail). |
+| `PATCH` / `PUT` | `/tickets/{id}` | Admin | Actualiza `estado` (`abierto`, `en curso`, `resuelto`) y/o `notas_tecnico`; si cambia el estado y el ticket tiene correo, notifica vía **Amazon SES**. |
+| `POST` | `/incidentes/{id}/resolver` | Admin | Resuelve en bloque todos los tickets activos de un incidente masivo con una nota común. |
+
+---
+
+## Variables de Entorno (AWS Lambda)
+
+| Variable | Requerida en AWS | Descripción |
+| :--- | :--- | :--- |
+| `TICKETS_TABLE` | Sí | Nombre de la tabla DynamoDB (ej. `TriageTI-Tickets`). |
+| `SNS_TOPIC_ARN` | Sí (para alertas críticas) | ARN del tópico estándar de Amazon SNS para guardia TI. |
+| `BEDROCK_MODEL_ID` | Recomendada | ID del modelo/perfil de inferencia (por defecto `us.amazon.nova-lite-v1:0`). |
+| `SES_FROM_EMAIL` | Recomendada | Correo verificado en Amazon SES para enviar confirmación con folio y cambios de estatus al usuario. |
+| `PORTAL_URL` | Opcional | URL pública del portal en Amplify incluida en los correos SES (por defecto `https://triageti-amwk85.amplify.app`). |
+| `ADMIN_TOKEN` | Opcional | Token secreto para exigir inicio de sesión en `/admin` y proteger endpoints administrativos. |
+| `BEDROCK_GUARDRAIL_ID` | Opcional | ID de un Guardrail creado en Amazon Bedrock para anonimización PII y bloqueo de inyección. |
+| `BEDROCK_GUARDRAIL_VERSION` | Opcional | Versión publicada del Guardrail (por defecto `DRAFT`). |
+| `SNS_MAX_ALERTAS_DIA` | Opcional | Tope diario de alertas SNS para control de costos (por defecto `50`). |
+
+---
+
+## Estructura del Repositorio
 
 ```text
 TriageTI/
 ├── backend/
-│   ├── lambda_function.py      # Handler oficial de AWS Lambda + DynamoDB + SNS + CloudWatch
+│   ├── lambda_function.py      # Handler oficial de AWS Lambda + DynamoDB + SNS + SES + CloudWatch
 │   ├── rules_engine.py         # Motor de reglas deterministas (guardrails de prioridad)
-│   ├── bedrock_client.py       # Integración con Amazon Bedrock (converse API) + fallback seguro
-│   ├── local_server.py         # Servidor local sin dependencias para desarrollo y pruebas
-│   └── tests/                  # Pruebas unitarias automatizadas (unittest)
-├── frontend/                   # SPA React 19 + TypeScript estricto + MUI v7 + Vite
+│   ├── bedrock_client.py       # Integración con Amazon Bedrock (converse API) + filtro de comandos + fallback
+│   ├── guardrails.py           # Amazon Bedrock Guardrails (PII / prompt injection) + filtro local
+│   ├── incidentes.py           # Detección y agrupación de incidentes masivos (3+ usuarios en 15 min)
+│   ├── local_server.py         # Servidor local sin dependencias externas para desarrollo y pruebas
+│   └── tests/                  # 67 pruebas unitarias automatizadas (unittest)
+├── frontend/                   # SPA React 19 + TypeScript estricto + MUI v7 + TanStack + Vite
 │   ├── public/
 │   │   ├── config.js           # Configuración en runtime de URL de Amazon API Gateway
-│   │   └── _redirects          # Regla SPA para rutas de cliente en AWS Amplify
+│   │   └── _redirects          # Regla SPA de respaldo para hosting estático
+│   ├── scripts/
+│   │   └── prepare-static-routes.mjs  # Genera admin/index.html, admin/reporte/index.html y 404.html
 │   └── src/
 │       ├── components/         # SuspenseLoader, LoadingOverlay, AppErrorBoundary, CustomAppBar
 │       ├── features/
-│       │   ├── tickets/        # API, hooks useSuspenseQuery cache-first, mutaciones optimistas y vistas
-│       │   └── rules/          # Catálogo de reglas deterministas y estado del motor (useSuspenseQueries)
+│       │   ├── admin/          # AdminShellLayout (conexión resiliente) y AdminAuthGate
+│       │   ├── tickets/        # API, hooks TanStack Query en vivo, formulario con correo, seguimiento y consola
+│       │   └── rules/          # Reporte ejecutivo, métricas, exportación CSV y catálogo de reglas
 │       ├── routes/             # TanStack Router: / (Portal Usuario), /admin (Tickets) y /admin/reporte (Reporte)
-│       ├── hooks/              # useMuiSnackbar, useAuth y store ligero Zustand
-│       └── lib/                # apiClient (Axios) y utilidades de formato
+│       ├── hooks/              # useMuiSnackbar, useAuth y store Zustand
+│       └── lib/                # apiClient (Axios sin preflight extra), realtimeSync (BroadcastChannel) y formato SLA
 ├── infra/
 │   └── template.yaml           # Infraestructura como Código (AWS SAM / CloudFormation)
-├── amplify.yml                 # Configuración de despliegue automático para AWS Amplify
-├── empaquetar_aws.ps1          # Genera ZIPs listos para Lambda y Amplify en Windows
-└── GUIA_AWS_DESDE_CERO.md      # Tutorial clic por clic en la consola de AWS
+├── amplify.yml                 # Configuración de build y despliegue automático para AWS Amplify
+├── package.json                # Scripts raíz para build de Amplify
+├── empaquetar_aws.ps1          # Compila el frontend y genera ZIPs listos para Lambda y Amplify en Windows
+└── GUIA_AWS_DESDE_CERO.md      # Tutorial paso a paso en la Consola de AWS (incluye DynamoDB, SNS, SES, Lambda y Amplify)
 ```
 
 ---
 
-## 🚀 Cómo Ejecutar y Probar Localmente
+## Cómo Ejecutar y Probar Localmente
 
-No necesitas instalar librerías externas para probar toda la interfaz, el motor de reglas y la cola localmente (solo Python 3.10+):
+No necesitas credenciales de AWS para ejecutar pruebas unitarias ni probar el flujo completo localmente (solo Python 3.10+ y Node.js 20+ si deseas recompilar el frontend):
 
 ```powershell
-# 1. Ejecutar las pruebas unitarias automatizadas
+# 1. Ejecutar las 67 pruebas unitarias automatizadas
 python -m unittest discover -s backend/tests -v
 
-# 2. Iniciar el servidor local (Web + API simulando Lambda)
+# 2. (Opcional) Compilar frontend y empaquetar ZIPs de AWS
+.\empaquetar_aws.ps1
+
+# 3. Iniciar el servidor local (Web + API simulando Lambda)
 python backend/local_server.py
 ```
 
-Abre **http://localhost:8000** en tu navegador.
+Abre **http://localhost:8000** para el Portal de Usuario y **http://localhost:8000/admin** para la Consola Admin.
 
 ---
 
-## ☁️ Despliegue en AWS
+## Despliegue en AWS
 
 Tienes dos caminos listos:
 1. **Guía visual paso a paso desde la Consola Web de AWS (ideal si es tu primera vez en AWS):** sigue [GUIA_AWS_DESDE_CERO.md](./GUIA_AWS_DESDE_CERO.md).
@@ -117,15 +174,16 @@ Tienes dos caminos listos:
 
 ---
 
-## 🎬 Estructura Sugerida para el Video Demo (Máximo 4:30 min)
+## Estructura Sugerida para el Video Demo (Máximo 4:30 min)
 
-> ⚠️ **Recuerda el reglamento:** Si el video supera los **5:00 minutos**, el proyecto queda descalificado. Apunta a **4:15 – 4:30 min**.
+> **Recuerda el reglamento:** Si el video supera los **5:00 minutos**, el proyecto queda descalificado. Apunta a **4:15 – 4:30 min**.
 
-1. **0:00 – 0:40 | El Problema y la Propuesta:** Explicar cómo en soporte TI los reportes ambiguos retrasan emergencias, y por qué en **TriageTI** la IA no decide sola gracias a reglas deterministas.
-2. **0:40 – 1:30 | Arquitectura en AWS:** Mostrar la pestaña *"Reglas & Arquitectura AWS"* de la web o el diagrama (`Amplify` → `API Gateway` → `Lambda Python` → `Bedrock` + `DynamoDB` + `SNS` + `CloudWatch` + `IAM` con permisos mínimos).
-3. **1:30 – 2:50 | Demo en Vivo — Vista Usuario + Regla Crítica + Correo SNS:**
-   - Crear un ticket normal (ej. Outlook) y mostrar los pasos de autoservicio.
-   - Crear un ticket crítico (ej. Ransomware o *"toda la oficina sin red"*), mostrar el **banner de qué regla determinista actuó** y mostrar el **correo real recibido por Amazon SNS**.
-4. **2:50 – 3:50 | Demo en Vivo — Cola del Técnico:**
-   - Cambiar a *"Cola de Guardia"*, mostrar que los críticos están arriba, copiar un comando sugerido para el técnico y cambiar el estado de `Abierto` → `En curso` → `Resuelto` (guardado en DynamoDB).
-5. **3:50 – 4:25 | Evidencia en AWS y Cierre:** Mostrar brevemente la tabla en DynamoDB / un log JSON en CloudWatch y cerrar con el impacto del proyecto.
+1. **0:00 – 0:40 | El Problema y la Propuesta:** Explicar cómo en soporte TI los reportes ambiguos retrasan emergencias, y por qué en **TriageTI** la IA no decide sola gracias a reglas deterministas y Bedrock Guardrails.
+2. **0:40 – 1:25 | Arquitectura en AWS:** Mostrar `/admin/reporte` o el diagrama (`Amplify` → `API Gateway` → `Lambda Python` → `Bedrock + Guardrails` + `DynamoDB` + `SNS` + `SES` + `CloudWatch` + `IAM` con permisos mínimos).
+3. **1:25 – 2:45 | Demo en Vivo — Portal Usuario (`/`), Regla Crítica y Correos:**
+   - Reportar un ticket ingresando nombre y correo; mostrar el comprobante con folio, los pasos de autoservicio y el **correo recibido por Amazon SES**.
+   - Reportar un incidente crítico (ej. Ransomware o *"toda la oficina sin red"*), mostrar el banner de qué **regla determinista actuó** y la **alerta recibida por Amazon SNS**.
+4. **2:45 – 3:50 | Demo en Vivo — Consola Admin (`/admin`) y Seguimiento en Tiempo Real:**
+   - Abrir `/admin` en otra pestaña: mostrar la cola priorizada en tiempo real, copiar un comando técnico, agregar una nota interna y cambiar el estado de `Abierto` → `En curso` → `Resuelto`.
+   - Volver al Portal de Usuario (`/`), buscar por correo en **Consultar estatus** y mostrar el progreso actualizado a `Resuelto` (y el correo de actualización de Amazon SES).
+5. **3:50 – 4:25 | Evidencia en AWS y Cierre:** Mostrar brevemente DynamoDB / un log JSON en CloudWatch y cerrar con el impacto del proyecto.
