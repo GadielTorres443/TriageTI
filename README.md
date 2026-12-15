@@ -5,7 +5,7 @@ Proyecto desarrollado para el **Hackathon AWS desde Cero** (Código Facilito + A
 > **Portal de Usuario (Demo en Línea):** https://triageti-amwk85.amplify.app  
 > **Consola Admin (Tickets en Vivo):** https://triageti-amwk85.amplify.app/admin  
 > **Reporte Ejecutivo y Reglas:** https://triageti-amwk85.amplify.app/admin/reporte  
-> **Video de Presentación (≤ 5 min):** `PENDIENTE_PEGAR_ENLACE_DE_VIDEO_AQUI`
+> **Video de Presentación (≤ 5 min):** https://youtu.be/06MLIlt-Uss
 
 ---
 
