@@ -5,6 +5,7 @@ venv/
 backend/.local_tickets.json*
 dist/
 *.zip
+*.mp4
 frontend/node_modules/
 frontend/dist/
 .aws-sam/
